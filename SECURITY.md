@@ -4,7 +4,7 @@
 
 Please report security issues privately rather than opening a public issue:
 
-- Use the repository's private security advisory channel (GitHub Security Advisories) when available, or contact the maintainers through the private contact listed on the release page.
+- Use GitHub private vulnerability reporting: open the repository's **Security** tab and choose **Report a vulnerability**.
 - Include a minimal synthetic reproduction, the `learning-scientist --version` output, your operating system, and the host version.
 
 ## Privacy Reminder

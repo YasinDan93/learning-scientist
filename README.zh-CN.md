@@ -74,7 +74,7 @@ learning-scientist install --host mcp --workspace /abs/path/to/project --princip
 3. 在你自己的交互式终端中运行 `remember --apply` 并输入 `yes` 确认，完成工作区授权与首条规则写入：
 
 ```powershell
-.\learning-scientist.exe remember --workspace C:\path\to\project --principal owner --key release.checklist --summary "合并前必须运行 lint 和单元测试。" --tags release,checklist,merge --apply
+.\learning-scientist.exe remember --workspace C:\path\to\project --principal owner --key release.checklist --summary "合并前必须运行 lint 和单元测试。" --tags "release,checklist,merge,合并,检查" --apply
 ```
 
 4. 重启 MCP 客户端以加载新配置与工作区授权。
@@ -119,16 +119,18 @@ learning-scientist remember \
   --principal owner \
   --key release.checklist \
   --summary "合并前必须运行 lint 和单元测试。" \
-  --tags release,checklist,merge
+  --tags release,checklist,merge,合并,检查
 
 learning-scientist remember \
   --workspace /abs/path/to/project \
   --principal owner \
   --key release.checklist \
   --summary "合并前必须运行 lint 和单元测试。" \
-  --tags release,checklist,merge \
+  --tags release,checklist,merge,合并,检查 \
   --apply
 ```
+
+召回靠关键词匹配标签：用什么语言提问，就要加什么语言的标签。上例加了 `合并`、`检查`，问“合并前必须运行哪些检查？”能召回；换一种完全不含这些词的说法（如“提交代码之前要做什么”）仍可能召回不到。
 
 - 确认提示只在真实交互式终端（`stdin` 与 `stderr` 均为 TTY）出现；管道输入不能完成确认。
 - 在编程代理的 shell 中尝试写入会在提示前以 `agent_environment_detected` 被拒绝，请在用户自己的终端里运行。
@@ -234,7 +236,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 - **暂不支持 Windows 钩子**：Windows 上运行 `install --host claude-code|codex|agy` 会直接返回 `hooks_unsupported_on_windows`，请改用 `learning-scientist install --host mcp`（`uninstall`、`doctor` 与 `hook` 仍可用于清理旧条目）。Windows 11 上的 MCP 路线已用 dsh 和 opencode 实测，VS Code 配置尚未实测。
 - **AGY 钩子位置**：AGY 的 `hooks.json` 位于工作区内的 `.agents/hooks.json`，具备写文件能力的模型有可能改写它。
 - **无沙箱宿主**：在没有对 `~/.learning-scientist` 做文件系统隔离的宿主中，具备命令或写文件能力的模型有可能直接改写笔记本文件。
-- **召回依赖关键词**：当前提示词召回基于提取出的关键词标签，对英文提示词的效果更好。
+- **召回依赖关键词**：召回基于关键词标签匹配，不做语义理解。用中文提问时请给笔记加中文标签；提问里不含任何已有关键词时会召回不到。
 
 ## 许可证
 

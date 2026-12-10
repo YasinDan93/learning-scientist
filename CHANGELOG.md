@@ -4,6 +4,14 @@
 
 Initial open-source release of `learning-scientist`.
 
+### Documentation corrections after release
+
+- `LICENSE` now contains the official Apache License 2.0 text. The file shipped in the `v0.1.0` tag had altered wording and no appendix; the project is licensed under Apache-2.0 as published by the Apache Software Foundation.
+- Chinese quickstart examples now include Chinese tags, so a Chinese question can recall the example rule.
+- `SECURITY.md` now points only to GitHub private vulnerability reporting.
+
+No code or binary changes.
+
 ### Included
 
 - Unified `learning-scientist` CLI (`version`, `hook`, `install`, `uninstall`, `doctor`, `trim`, `remember`, `revoke`, `proposals`, `history`, `mcp`, `migrate`).
