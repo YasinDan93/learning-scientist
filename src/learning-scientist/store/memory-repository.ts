@@ -554,11 +554,31 @@ export class InMemoryScientistRepository implements ScientistRepository {
       return true;
     };
 
+    const isProposalRejection = (rev: NoteRevisionRecord): boolean => {
+      if (rev.validity !== "superseded" || !rev.supersededTargetRevisionId) {
+        return false;
+      }
+      const target = this.revisions.get(rev.supersededTargetRevisionId);
+      return (
+        target !== undefined &&
+        target.projectNamespace === input.coords.projectNamespace &&
+        target.validity === "proposed"
+      );
+    };
+
+    const fromSnapshotKeys = new Set<string>();
     for (const revId of latestSnapshot?.revisionSet ?? []) {
       const rev = this.revisions.get(revId);
       const lc = this.lifecycles.get(revId);
       if (!rev || !lc || !canReadRevision(rev, lc)) continue;
-      activeByScopeKey.set(`${rev.scope}\u0000${rev.claimKey}`, rev);
+      if (isProposalRejection(rev)) continue;
+      const sk = `${rev.scope}\u0000${rev.claimKey}`;
+      const existing = activeByScopeKey.get(sk);
+      if (existing && existing.validity !== "proposed" && rev.validity === "proposed") {
+        continue;
+      }
+      activeByScopeKey.set(sk, rev);
+      fromSnapshotKeys.add(sk);
     }
 
     const supersededIds = new Set<string>();
@@ -586,14 +606,35 @@ export class InMemoryScientistRepository implements ScientistRepository {
       }
     }
 
+    const projectRevisions: NoteRevisionRecord[] = [];
     for (const rev of this.revisions.values()) {
-      if (rev.projectNamespace !== input.coords.projectNamespace) continue;
+      if (rev.projectNamespace === input.coords.projectNamespace) {
+        projectRevisions.push(rev);
+      }
+    }
+    projectRevisions.sort((a, b) => a.createdAt - b.createdAt);
+
+    for (const rev of projectRevisions) {
       if (supersededIds.has(rev.revisionId)) continue;
       if (lateParkedOnlyRevisionIds.has(rev.revisionId)) continue;
+      if (isProposalRejection(rev)) continue;
       const lc = this.lifecycles.get(rev.revisionId);
       if (!lc || !canReadRevision(rev, lc)) continue;
       const sk = `${rev.scope}\u0000${rev.claimKey}`;
-      if (!activeByScopeKey.has(sk)) {
+      const existing = activeByScopeKey.get(sk);
+      if (!existing) {
+        activeByScopeKey.set(sk, rev);
+        continue;
+      }
+      if (existing.validity === "proposed" && rev.validity !== "proposed") {
+        activeByScopeKey.set(sk, rev);
+        fromSnapshotKeys.delete(sk);
+        continue;
+      }
+      if (rev.validity === "proposed" && existing.validity !== "proposed") {
+        continue;
+      }
+      if (!fromSnapshotKeys.has(sk)) {
         activeByScopeKey.set(sk, rev);
       }
     }

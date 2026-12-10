@@ -1841,12 +1841,25 @@ export class SqliteScientistRepository implements ScientistRepository {
         return true;
       };
 
+      const isProposalRejection = (row: RevisionIndexRow): boolean =>
+        row.validity === "superseded" &&
+        row.superseded_target_revision_id !== null &&
+        indexById.get(row.superseded_target_revision_id)?.validity === "proposed";
+
       const activeByScopeKey = new Map<string, RevisionIndexRow>();
+      const fromSnapshotKeys = new Set<string>();
       for (const revId of latestSnapshot?.revisionSet ?? []) {
         const row = indexById.get(revId);
         const lc = this.getLifecycle(revId);
         if (!row || !lc || !canReadIndex(row, lc)) continue;
-        activeByScopeKey.set(`${row.scope}\u0000${row.claim_key}`, row);
+        if (isProposalRejection(row)) continue;
+        const sk = `${row.scope}\u0000${row.claim_key}`;
+        const existing = activeByScopeKey.get(sk);
+        if (existing && existing.validity !== "proposed" && row.validity === "proposed") {
+          continue;
+        }
+        activeByScopeKey.set(sk, row);
+        fromSnapshotKeys.add(sk);
       }
 
       const lateParkedOnlyRevisionIds = new Set<string>();
@@ -1887,10 +1900,24 @@ export class SqliteScientistRepository implements ScientistRepository {
       for (const row of indexRows) {
         if (supersededIds.has(row.revision_id)) continue;
         if (lateParkedOnlyRevisionIds.has(row.revision_id)) continue;
+        if (isProposalRejection(row)) continue;
         const lc = this.getLifecycle(row.revision_id);
         if (!lc || !canReadIndex(row, lc)) continue;
         const sk = `${row.scope}\u0000${row.claim_key}`;
-        if (!activeByScopeKey.has(sk)) {
+        const existing = activeByScopeKey.get(sk);
+        if (!existing) {
+          activeByScopeKey.set(sk, row);
+          continue;
+        }
+        if (existing.validity === "proposed" && row.validity !== "proposed") {
+          activeByScopeKey.set(sk, row);
+          fromSnapshotKeys.delete(sk);
+          continue;
+        }
+        if (row.validity === "proposed" && existing.validity !== "proposed") {
+          continue;
+        }
+        if (!fromSnapshotKeys.has(sk)) {
           activeByScopeKey.set(sk, row);
         }
       }

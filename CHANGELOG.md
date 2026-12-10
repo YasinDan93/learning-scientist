@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1 - 2026-12-10
+
+### Fixed
+
+- **Unverified proposals and rejection records no longer displace confirmed decisions in recall** (affected `0.1.0`):
+  - Previously, recall selected the latest revision per `(scope, claimKey)`. Submitting an agent proposal (`ls_propose`) on an already-confirmed key hid the confirmed decision behind the unverified proposal, and rejecting that proposal (`proposals reject`) left an archived rejection record (`validity = superseded` targeting the `proposed` entry) occupying the key so recall returned nothing.
+  - Recall selection now keeps any readable confirmed entry (`validity !== "proposed"`) ahead of open proposals on the same key and excludes proposal-rejection records from key selection across both SQLite and in-memory repositories. Proposals on keys without a confirmed entry continue to be recalled as unverified, and `proposals confirm` / `remember` still replace prior decisions.
+  - **Automatic recovery**: the fix takes effect on read without modifying stored data or the database schema. Notebooks already affected under `0.1.0` recover their confirmed decisions automatically after upgrading to `0.1.1`.
+
 ## 0.1.0 - 2026-12-10
 
 Initial open-source release of `learning-scientist`.
