@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "learning-scientist": {
+      "command": "<HOME>/.learning-scientist/bin/learning-scientist",
+      "args": ["mcp", "--config", "<HOME>/.learning-scientist/config/mcp.json", "--workspace", "<ABSOLUTE PATH OF A PROJECT>"]
+    }
+  }
+}

@@ -1,0 +1,79 @@
+# Changelog
+
+## 0.1.0 - 2026-12-10
+
+Initial open-source release of `learning-scientist`.
+
+### Included
+
+- Unified `learning-scientist` CLI (`version`, `hook`, `install`, `uninstall`, `doctor`, `trim`, `remember`, `revoke`, `proposals`, `history`, `mcp`, `migrate`).
+- Local-first project memory store with external default storage (`~/.learning-scientist/workspaces/`, optional `--in-workspace`), explicit per-folder authorization on first confirmed `remember`, and fail-closed read-only checks.
+- Interactive terminal confirmation (`yes`), coding-agent environment marker detection (`agent_environment_detected`), and minimal CLI write audit log (`history`).
+- Layer-3 thin host hooks for:
+  - Claude Code (`2.1.340`)
+  - Codex CLI (`0.174.0-alpha.17`)
+  - Antigravity / AGY (`1.4.10`, `2.39.0`)
+- Safe `install` / `uninstall` with dry-run by default, atomic writes, timestamped backups before modifying host configs, and idempotent updates.
+- Read-only `doctor` diagnostics and `trim` disk governance (audit log rotation and stale AGY conversation state cleanup).
+- Stdio MCP server (`learning-scientist mcp`) and one-time legacy workspace storage migration (`learning-scientist migrate`).
+- Standalone cross-platform binary build script (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `windows-x64` experimental) and Apache-2.0 open-source export tooling.
+
+### Fixed before release (independent review)
+
+- Refuse to open workspace or external notebooks through symlinks at both directory and SQLite file layers (`notebook.sqlite` and WAL/SHM/journal sidecars).
+- Make read-only commands (`proposals list`, dry-run previews, refused writes, `doctor`, `history`) open SQLite strictly read-only without calling `observeWorkspace` or modifying notebook bytes or permissions; also apply `PRAGMA busy_timeout` to the schema-version probe connection.
+- Preserve user hooks sharing a group with `learning-scientist` during Claude Code and AGY reinstall and uninstall, removing only `learning-scientist` entries.
+- Reject AGY `install` and `uninstall` when `<workspace>/.agents` is a symlink or non-directory.
+- Preserve existing read permissions on legacy files during storage migration by only stripping write bits (`mode & 0o555`).
+- Validate `ls_propose` text fields at the MCP boundary against control characters and internal metadata markers, and ship open-source MCP templates pointing to `learning-scientist mcp`.
+- Enforce leak scanning inside `export.ts` (deleting the exported directory on failure), resolve relative `--out` paths in `build.ts` so `bun run build` works out of the box, and raise `engines.node` to `>=22.18`.
+
+### Fixed after the independent re-review
+
+- Allow AGY `install` to merge into an existing `learning-scientist` hook group containing preserved user entries (rejecting only invalid group or event shapes), and make AGY `uninstall` return `unchanged` when no tool entries remain.
+- Match owned Claude Code and AGY hook entries strictly via `isOwnHookCommand` (absolute binary path + optional `LEARNING_SCIENTIST_HOME=` prefix + exact hook marker boundary) instead of substring matching.
+- Re-read host configs immediately before writing backups or updates during `install --apply` and `uninstall --apply`, failing closed with `host_config_changed` if the file changed concurrently.
+- Refuse to write `MIGRATED.json` through a symlinked or non-directory `<workspace>/.learning-scientist` when an external store already exists.
+- Open idle SQLite notebooks without `-wal` or `-journal` side files via `file://...?immutable=1` for read-only inspection and schema probes, so both Bun and Node read cleanly without creating side files and subsequent writes succeed.
+- Report pre-release older notebook schemas (`1 <= version < 3`) explicitly as `notebook_schema_outdated` in CLI memory commands and `schema_outdated` in `doctor`.
+- Preserve a caller-created empty export directory (clearing only exported files inside it) when `export.ts` fails leak scanning, while still removing newly created output directories.
+
+### Fixed after the second re-review
+
+- Replace shape-based hook ownership matching with verbatim equality against exact recorded install commands stored under `~/.learning-scientist/config/installed/` (falling back to the default binary command for pre-record installs) across Claude Code and AGY `install`, `uninstall`, and `doctor`.
+- Check the host config before creating directories or writing files during `install --apply`, snapshot `mcp.json`, and roll back both the hook config and `mcp.json` if the host config changes before the final write (`host_config_changed`).
+- Read idle notebooks with a 0-byte `-wal` file cleanly without creating files, and fail closed with `notebook_wal_index_missing` (`wal_index_missing` in `doctor`) before opening SQLite when a non-empty `-wal` exists without `-shm`.
+- Share the outdated-schema gate (`workspaceNotebookSchemaOutdated`) across CLI, host hooks, and MCP openers so pre-release v1/v2 notebooks are refused untouched across all entry points.
+
+### Fixed after the third re-review
+
+- Write Claude Code and AGY install records under `~/.learning-scientist/config/installed/` before modifying the host config during `install --apply`, and roll back the install record (and newly created `installed/` directory), `mcp.json`, and hook config on any failure so failed installs never leave unrecognized host registrations behind.
+- Open read-only schema-gate probes with `mainFileOnly: true` (`?immutable=1`) instead of plain read-only fallback when a notebook has a non-empty `-wal` without `-shm`, so older notebooks are refused by hooks and MCP without writing any side files; restore the missing WAL index via `restoreWalIndexForWriter` only on writer openers after the schema gate passes.
+
+### Fixed after the fourth re-review
+
+- Serialize `install --apply` and `uninstall --apply` with an exclusive `0600` lock file (`~/.learning-scientist/config/install.lock`, failing with `install_in_progress` and naming the lock path without deleting foreign locks, cleaning up empty dirs newly created by `uninstall --apply`), re-check host config and re-plan `mcp.json` under the lock, and guard install rollback so it only restores files whose content still matches what this run wrote.
+- Refuse notebooks with non-empty `-wal` frames and a missing `-shm` index uniformly with `notebook_wal_index_missing` across CLI, hooks, MCP, and workspace openers without writing any files, removing automatic WAL index rebuilding and main-file-only schema probing.
+
+### Fixed after the fifth re-review
+
+- Recompute hook command ownership, host-config merge/removal plans, and (for uninstall) hook-config file state under `config/install.lock` before applying changes, so runs that planned before a concurrent failed install rolled back never act on stale records and report actual applied changes.
+- Clarify the missing-WAL-index limitation in all three READMEs to state that notebooks and side files are neither created nor modified while hooks still record refusal reasons in their audit logs.
+
+### Windows and MCP-only setup
+
+- Open idle read-only SQLite `file:...?immutable=1` URIs under Bun with explicit numeric `SQLITE_OPEN_READONLY | SQLITE_OPEN_URI` flags so Windows standalone binaries read idle notebooks without creating `-shm` or retrying plain paths, and map unexpected open/grant-read failures in `openAuthorizedWorkspaceKernelReadOnly` to `unavailable:storage_unavailable` instead of `internal_error`.
+- Add `learning-scientist install --host mcp` to register workspaces in `mcp.json` (serialized under `config/install.lock` with post-lock re-planning) and print ready-to-paste `mcpServers`, `vscode`, and `opencode` configs; refuse hook installation on Windows (`hooks_unsupported_on_windows`) while keeping `uninstall`, `doctor`, and `hook` available.
+- Relax host version checks to compatible ranges (`claude-code-matrix-2026-12-10-v2`, `codex-cli-matrix-2026-12-10-v2`, `agy-matrix-2026-12-10-v2`) while keeping verified version lists unchanged, and update all three READMEs with platform status, MCP-only setup (including PowerShell single-line commands), and the moved-workspace `migrated_store_missing` limitation.
+
+### Recall text for structured-content clients
+
+- Include `context` (identical to `content[0].text`) in `ls_recall`'s `structuredContent` when and only when `status` is `"injected"` (`deliveryId !== null`), keeping non-injected responses strictly to `{ status, deliveryId, contextBytes }`.
+- Document `mcp.json` missing-workspace `config_invalid` and missing external notebook directory (`migrated_store_missing` / `storage_unavailable`) limitations, update Windows 11 MCP test status (tested with dsh and opencode; VS Code configuration untested), and fix hook-setup step numbering in all three READMEs.
+
+### Fixed after the Windows MCP review
+
+- Preserve all existing fields, optional keys, and property ordering in `mcp.json` (including top-level `storageRoot` and per-workspace `contextBudgetBytes` and `checks`) when appending a workspace during `install --host mcp` or hook installation, leaving already-registered configs untouched.
+- Reject `mcp.json` appends before writing any file (in both dry-run and `--apply`, including post-lock re-planning) with `mcp_config_full` when exceeding 64 workspaces or 65536 UTF-8 bytes, and with `storage_root_invalid` when an existing `storageRoot` is untrusted for the newly added workspace.
+- Catch exceptions from `kernel.observeWorkspace` in `openAuthorizedWorkspaceKernelReadOnly`, closing the repository and returning `{ status: "unavailable", reason: "storage_unavailable" }` instead of leaking an open handle or raising `internal_error`.
+- Clarify in all three READMEs that only dsh and opencode have been tested end to end over stdio MCP and explain both outcomes (`config_invalid` and `migrated_store_missing`) when moving or renaming a workspace directory.

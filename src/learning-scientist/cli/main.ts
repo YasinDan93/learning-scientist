@@ -1,0 +1,615 @@
+// r11 O1 unified learning-scientist CLI entry point (Spec §1 C-1..C-5, §7 B-2).
+// Purely erasable TypeScript (Node & Bun compatible). Zero regex literals. Zero domain vocabulary.
+
+import { readFileSync, readSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runAgyHookEntry } from "../host/agy/hook-entry.ts";
+import {
+  AGY_VERSION_MATRIX_REVISION,
+  SUPPORTED_AGY_VERSIONS,
+} from "../host/agy/version-matrix.ts";
+import { runClaudeHookEntry } from "../host/claude-code/hook-entry.ts";
+import {
+  CLAUDE_CODE_VERSION_MATRIX_REVISION,
+  SUPPORTED_CLAUDE_CODE_VERSIONS,
+} from "../host/claude-code/version-matrix.ts";
+import { runCodexHookEntry } from "../host/codex/hook-entry.ts";
+import {
+  CODEX_VERSION_MATRIX_REVISION,
+  SUPPORTED_CODEX_CLI_VERSIONS,
+} from "../host/codex/version-matrix.ts";
+import { runLearningMcpBin } from "../mcp/bin.ts";
+import { runStorageMigrationCli } from "../session/storage-migration.ts";
+import { runDoctorCommand } from "./doctor.ts";
+import { runInstallCommand, runInstallMcpCommand, runUninstallCommand } from "./install.ts";
+import {
+  runHistoryCommand,
+  runProposalsConfirmCommand,
+  runProposalsListCommand,
+  runProposalsRejectCommand,
+  runRememberCommand,
+  runRevokeCommand,
+  type ConfirmFn,
+} from "./memory.ts";
+import { isSupportedHost, type SupportedHost } from "./paths.ts";
+import {
+  DEFAULT_AGY_STATE_MAX_AGE_DAYS,
+  DEFAULT_AUDIT_MAX_BYTES,
+  MIN_AGY_STATE_MAX_AGE_DAYS,
+  MIN_AUDIT_MAX_BYTES,
+  runTrimCommand,
+} from "./trim.ts";
+
+export const LEARNING_SCIENTIST_VERSION = "0.1.0";
+
+export interface LearningScientistCliInput {
+  readonly argv: readonly string[];
+  readonly stdinText?: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly forbiddenRoots?: readonly string[];
+  readonly now?: () => number;
+  readonly confirm?: ConfirmFn;
+  readonly platform?: string;
+}
+
+export interface LearningScientistCliResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+const USAGE_TEXT = [
+  "usage: learning-scientist <command> [options]",
+  "  version | --version",
+  "  hook <claude-code|codex|agy> [hook-args...]",
+  "  install --host <H> --workspace <W> --principal <P> --host-version <V> [--agy-data-dir <D>] [--bin <B>] [--apply]",
+  "  install --host mcp --workspace <W> --principal <P> [--bin <B>] [--apply]",
+  "  uninstall --host <H> --workspace <W> [--apply]",
+  "  doctor [--host <H> --workspace <W>]",
+  "  trim [--audit-max-bytes <N>] [--agy-state-max-age-days <D>] [--apply]",
+  "  remember --workspace <W> --principal <P> --key <K> --summary <S> [--conditions <C>] [--tags <T>] [--in-workspace] [--apply]",
+  "  revoke --workspace <W> --principal <P> [--apply]",
+  "  proposals list --workspace <W>",
+  "  proposals confirm --workspace <W> --principal <P> --id <ID> [--summary <S>] [--conditions <C>] [--apply]",
+  "  proposals reject --workspace <W> --principal <P> --id <ID> --reason <R> [--apply]",
+  "  history --workspace <W> [--limit <N>]",
+  "  mcp --config <path> [--workspace <path>]",
+  "  migrate --workspace <path>",
+].join("\n") + "\n";
+
+function usageError(): LearningScientistCliResult {
+  return { exitCode: 2, stdout: "", stderr: USAGE_TEXT };
+}
+
+export function versionText(): string {
+  return [
+    `learning-scientist ${LEARNING_SCIENTIST_VERSION}`,
+    `claude-code ${CLAUDE_CODE_VERSION_MATRIX_REVISION}: ${SUPPORTED_CLAUDE_CODE_VERSIONS.join(", ")}`,
+    `codex ${CODEX_VERSION_MATRIX_REVISION}: ${SUPPORTED_CODEX_CLI_VERSIONS.join(", ")}`,
+    `agy ${AGY_VERSION_MATRIX_REVISION}: ${SUPPORTED_AGY_VERSIONS.join(", ")}`,
+  ].join("\n") + "\n";
+}
+
+function parseStrictDecimalInt(raw: string): number | null {
+  if (raw.length === 0) {
+    return null;
+  }
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x30 || code > 0x39) {
+      return null;
+    }
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    return null;
+  }
+  return value;
+}
+
+function parseFlags(
+  args: readonly string[],
+  valueFlags: ReadonlySet<string>,
+  boolFlags: ReadonlySet<string>,
+): { readonly values: Map<string, string>; readonly bools: Set<string> } | null {
+  const values = new Map<string, string>();
+  const bools = new Set<string>();
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i]!;
+    if (boolFlags.has(arg)) {
+      if (bools.has(arg)) {
+        return null;
+      }
+      bools.add(arg);
+      i += 1;
+      continue;
+    }
+    if (valueFlags.has(arg)) {
+      if (values.has(arg) || i + 1 >= args.length) {
+        return null;
+      }
+      const val = args[i + 1]!;
+      values.set(arg, val);
+      i += 2;
+      continue;
+    }
+    return null;
+  }
+  return { values, bools };
+}
+
+function dispatchHook(
+  host: SupportedHost,
+  hookArgv: readonly string[],
+  input: LearningScientistCliInput,
+): LearningScientistCliResult {
+  const fallbackStdout = host === "agy" ? "{}" : "";
+  try {
+    const common = {
+      argv: hookArgv,
+      stdinText: input.stdinText ?? "",
+      env: input.env,
+      ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
+    };
+    if (host === "claude-code") {
+      const res = runClaudeHookEntry(common);
+      return { exitCode: 0, stdout: res.stdout, stderr: "" };
+    }
+    if (host === "codex") {
+      const res = runCodexHookEntry(common);
+      return { exitCode: 0, stdout: res.stdout, stderr: "" };
+    }
+    const res = runAgyHookEntry(common);
+    return {
+      exitCode: 0,
+      stdout: res.stdout.length > 0 ? res.stdout : "{}",
+      stderr: "",
+    };
+  } catch {
+    return { exitCode: 0, stdout: fallbackStdout, stderr: "" };
+  }
+}
+
+export function runLearningScientistCli(
+  input: LearningScientistCliInput,
+): LearningScientistCliResult {
+  const argv = input.argv;
+  if (!Array.isArray(argv) || argv.length === 0) {
+    return usageError();
+  }
+
+  const cmd = argv[0];
+  const rest = argv.slice(1);
+
+  if (cmd === "version" || cmd === "--version") {
+    if (rest.length > 0) {
+      return usageError();
+    }
+    return { exitCode: 0, stdout: versionText(), stderr: "" };
+  }
+
+  if (cmd === "hook") {
+    if (rest.length < 1 || !isSupportedHost(rest[0])) {
+      return usageError();
+    }
+    return dispatchHook(rest[0], rest.slice(1), input);
+  }
+
+  if (cmd === "install") {
+    const parsed = parseFlags(
+      rest,
+      new Set(["--host", "--workspace", "--principal", "--host-version", "--agy-data-dir", "--bin"]),
+      new Set(["--apply"]),
+    );
+    if (parsed === null) {
+      return usageError();
+    }
+    const rawHost = parsed.values.get("--host");
+    const workspace = parsed.values.get("--workspace");
+    if (rawHost === "mcp") {
+      if (
+        workspace === undefined ||
+        parsed.values.has("--host-version") ||
+        parsed.values.has("--agy-data-dir")
+      ) {
+        return usageError();
+      }
+      return runInstallMcpCommand({
+        workspace,
+        ...(parsed.values.has("--principal") ? { principal: parsed.values.get("--principal") } : {}),
+        ...(parsed.values.has("--bin") ? { bin: parsed.values.get("--bin") } : {}),
+        apply: parsed.bools.has("--apply"),
+        env: input.env,
+        ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+        ...(input.now !== undefined ? { now: input.now } : {}),
+        ...(input.platform !== undefined ? { platform: input.platform } : {}),
+      });
+    }
+    if (!isSupportedHost(rawHost) || workspace === undefined) {
+      return usageError();
+    }
+    if (rawHost !== "agy" && parsed.values.has("--agy-data-dir")) {
+      return usageError();
+    }
+    return runInstallCommand({
+      host: rawHost,
+      workspace,
+      ...(parsed.values.has("--principal") ? { principal: parsed.values.get("--principal") } : {}),
+      ...(parsed.values.has("--host-version") ? { hostVersion: parsed.values.get("--host-version") } : {}),
+      ...(parsed.values.has("--agy-data-dir") ? { agyDataDir: parsed.values.get("--agy-data-dir") } : {}),
+      ...(parsed.values.has("--bin") ? { bin: parsed.values.get("--bin") } : {}),
+      apply: parsed.bools.has("--apply"),
+      env: input.env,
+      ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
+      ...(input.platform !== undefined ? { platform: input.platform } : {}),
+    });
+  }
+
+  if (cmd === "uninstall") {
+    const parsed = parseFlags(
+      rest,
+      new Set(["--host", "--workspace"]),
+      new Set(["--apply"]),
+    );
+    if (parsed === null) {
+      return usageError();
+    }
+    const rawHost = parsed.values.get("--host");
+    const workspace = parsed.values.get("--workspace");
+    if (!isSupportedHost(rawHost) || workspace === undefined) {
+      return usageError();
+    }
+    return runUninstallCommand({
+      host: rawHost,
+      workspace,
+      apply: parsed.bools.has("--apply"),
+      env: input.env,
+      ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
+    });
+  }
+
+  if (cmd === "doctor") {
+    const parsed = parseFlags(rest, new Set(["--host", "--workspace"]), new Set());
+    if (parsed === null) {
+      return usageError();
+    }
+    const hasHost = parsed.values.has("--host");
+    const hasWorkspace = parsed.values.has("--workspace");
+    if (hasHost !== hasWorkspace) {
+      return usageError();
+    }
+    if (hasHost) {
+      const rawHost = parsed.values.get("--host");
+      if (!isSupportedHost(rawHost)) {
+        return usageError();
+      }
+      return runDoctorCommand({
+        host: rawHost,
+        workspace: parsed.values.get("--workspace")!,
+        env: input.env,
+        ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+        ...(input.now !== undefined ? { now: input.now } : {}),
+      });
+    }
+    return runDoctorCommand({
+      env: input.env,
+      ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
+    });
+  }
+
+  if (cmd === "trim") {
+    const parsed = parseFlags(
+      rest,
+      new Set(["--audit-max-bytes", "--agy-state-max-age-days"]),
+      new Set(["--apply"]),
+    );
+    if (parsed === null) {
+      return usageError();
+    }
+    let auditMaxBytes = DEFAULT_AUDIT_MAX_BYTES;
+    if (parsed.values.has("--audit-max-bytes")) {
+      const n = parseStrictDecimalInt(parsed.values.get("--audit-max-bytes")!);
+      if (n === null || n < MIN_AUDIT_MAX_BYTES) {
+        return usageError();
+      }
+      auditMaxBytes = n;
+    }
+    let agyStateMaxAgeDays = DEFAULT_AGY_STATE_MAX_AGE_DAYS;
+    if (parsed.values.has("--agy-state-max-age-days")) {
+      const d = parseStrictDecimalInt(parsed.values.get("--agy-state-max-age-days")!);
+      if (d === null || d < MIN_AGY_STATE_MAX_AGE_DAYS) {
+        return usageError();
+      }
+      agyStateMaxAgeDays = d;
+    }
+    return runTrimCommand({
+      auditMaxBytes,
+      agyStateMaxAgeDays,
+      apply: parsed.bools.has("--apply"),
+      env: input.env,
+      ...(input.now !== undefined ? { now: input.now } : {}),
+    });
+  }
+
+  if (cmd === "remember") {
+    const parsed = parseFlags(
+      rest,
+      new Set(["--workspace", "--principal", "--key", "--summary", "--conditions", "--tags"]),
+      new Set(["--in-workspace", "--apply"]),
+    );
+    if (parsed === null) {
+      return usageError();
+    }
+    const workspace = parsed.values.get("--workspace");
+    const principal = parsed.values.get("--principal");
+    const key = parsed.values.get("--key");
+    const summary = parsed.values.get("--summary");
+    if (
+      workspace === undefined ||
+      principal === undefined ||
+      key === undefined ||
+      summary === undefined
+    ) {
+      return usageError();
+    }
+    return runRememberCommand({
+      workspace,
+      principal,
+      key,
+      summary,
+      ...(parsed.values.has("--conditions") ? { conditions: parsed.values.get("--conditions") } : {}),
+      ...(parsed.values.has("--tags") ? { tags: parsed.values.get("--tags") } : {}),
+      inWorkspace: parsed.bools.has("--in-workspace"),
+      apply: parsed.bools.has("--apply"),
+      env: input.env,
+      ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
+      ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
+    });
+  }
+
+  if (cmd === "revoke") {
+    const parsed = parseFlags(
+      rest,
+      new Set(["--workspace", "--principal"]),
+      new Set(["--apply"]),
+    );
+    if (parsed === null) {
+      return usageError();
+    }
+    const workspace = parsed.values.get("--workspace");
+    const principal = parsed.values.get("--principal");
+    if (workspace === undefined || principal === undefined) {
+      return usageError();
+    }
+    return runRevokeCommand({
+      workspace,
+      principal,
+      apply: parsed.bools.has("--apply"),
+      env: input.env,
+      ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
+      ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
+    });
+  }
+
+  if (cmd === "proposals") {
+    if (rest.length === 0) {
+      return usageError();
+    }
+    const sub = rest[0];
+    const subRest = rest.slice(1);
+    if (sub === "list") {
+      const parsed = parseFlags(subRest, new Set(["--workspace"]), new Set());
+      if (parsed === null) {
+        return usageError();
+      }
+      const workspace = parsed.values.get("--workspace");
+      if (workspace === undefined) {
+        return usageError();
+      }
+      return runProposalsListCommand({
+        workspace,
+        env: input.env,
+        ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+        ...(input.now !== undefined ? { now: input.now } : {}),
+      });
+    }
+    if (sub === "confirm") {
+      const parsed = parseFlags(
+        subRest,
+        new Set(["--workspace", "--principal", "--id", "--summary", "--conditions"]),
+        new Set(["--apply"]),
+      );
+      if (parsed === null) {
+        return usageError();
+      }
+      const workspace = parsed.values.get("--workspace");
+      const principal = parsed.values.get("--principal");
+      const id = parsed.values.get("--id");
+      if (workspace === undefined || principal === undefined || id === undefined) {
+        return usageError();
+      }
+      return runProposalsConfirmCommand({
+        workspace,
+        principal,
+        id,
+        ...(parsed.values.has("--summary") ? { summary: parsed.values.get("--summary") } : {}),
+        ...(parsed.values.has("--conditions") ? { conditions: parsed.values.get("--conditions") } : {}),
+        apply: parsed.bools.has("--apply"),
+        env: input.env,
+        ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+        ...(input.now !== undefined ? { now: input.now } : {}),
+        ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
+      });
+    }
+    if (sub === "reject") {
+      const parsed = parseFlags(
+        subRest,
+        new Set(["--workspace", "--principal", "--id", "--reason"]),
+        new Set(["--apply"]),
+      );
+      if (parsed === null) {
+        return usageError();
+      }
+      const workspace = parsed.values.get("--workspace");
+      const principal = parsed.values.get("--principal");
+      const id = parsed.values.get("--id");
+      const reason = parsed.values.get("--reason");
+      if (
+        workspace === undefined ||
+        principal === undefined ||
+        id === undefined ||
+        reason === undefined
+      ) {
+        return usageError();
+      }
+      return runProposalsRejectCommand({
+        workspace,
+        principal,
+        id,
+        reason,
+        apply: parsed.bools.has("--apply"),
+        env: input.env,
+        ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+        ...(input.now !== undefined ? { now: input.now } : {}),
+        ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
+      });
+    }
+    return usageError();
+  }
+
+  if (cmd === "history") {
+    const parsed = parseFlags(rest, new Set(["--workspace", "--limit"]), new Set());
+    if (parsed === null) {
+      return usageError();
+    }
+    const workspace = parsed.values.get("--workspace");
+    if (workspace === undefined) {
+      return usageError();
+    }
+    let limit = 50;
+    if (parsed.values.has("--limit")) {
+      const n = parseStrictDecimalInt(parsed.values.get("--limit")!);
+      if (n === null || n < 1 || n > 1000) {
+        return usageError();
+      }
+      limit = n;
+    }
+    return runHistoryCommand({
+      workspace,
+      limit,
+      env: input.env,
+      ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
+    });
+  }
+
+  return usageError();
+}
+
+function readTerminalConfirmationLine(prompt: string): string | null {
+  try {
+    process.stderr.write(prompt);
+    const single = Buffer.alloc(1);
+    const bytes: number[] = [];
+    const waitView = new Int32Array(new SharedArrayBuffer(4));
+    while (bytes.length < 4096) {
+      let readCount = 0;
+      try {
+        readCount = readSync(0, single, 0, 1, null);
+      } catch (err) {
+        const code = (err as { readonly code?: unknown } | null)?.code;
+        if (code === "EINTR") {
+          continue;
+        }
+        if (code === "EAGAIN") {
+          Atomics.wait(waitView, 0, 0, 10);
+          continue;
+        }
+        return null;
+      }
+      if (readCount === 0) {
+        if (bytes.length === 0) {
+          return null;
+        }
+        break;
+      }
+      const b = single[0]!;
+      if (b === 0x0a) {
+        break;
+      }
+      bytes.push(b);
+    }
+    return Buffer.from(bytes).toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+function runMainProcess(): void {
+  const argv = process.argv.slice(2);
+  if (argv[0] === "mcp") {
+    runLearningMcpBin(argv.slice(1));
+    return;
+  }
+  if (argv[0] === "migrate") {
+    process.exitCode = runStorageMigrationCli(argv.slice(1));
+    return;
+  }
+  if (argv[0] === "hook" && isSupportedHost(argv[1])) {
+    const host = argv[1];
+    let stdinText = "";
+    try {
+      stdinText = readFileSync(0, "utf8");
+    } catch {
+      stdinText = "";
+    }
+    const res = runLearningScientistCli({ argv, stdinText, env: process.env });
+    try {
+      if (res.stdout.length > 0) {
+        process.stdout.write(res.stdout);
+      } else if (host === "agy") {
+        process.stdout.write("{}");
+      }
+    } catch {
+      // C-3: Never write stderr or fail exit code on hook dispatch.
+    }
+    process.exitCode = 0;
+    return;
+  }
+
+  const interactiveConfirm =
+    process.stdin.isTTY === true && process.stderr.isTTY === true
+      ? readTerminalConfirmationLine
+      : undefined;
+  const res = runLearningScientistCli({
+    argv,
+    env: process.env,
+    ...(interactiveConfirm !== undefined ? { confirm: interactiveConfirm } : {}),
+  });
+  if (res.stdout.length > 0) {
+    process.stdout.write(res.stdout);
+  }
+  if (res.stderr.length > 0) {
+    process.stderr.write(res.stderr);
+  }
+  process.exitCode = res.exitCode;
+}
+
+const isEntryPoint =
+  typeof (import.meta as { readonly main?: unknown }).main === "boolean"
+    ? (import.meta as { readonly main?: boolean }).main === true
+    : typeof process.argv[1] === "string" &&
+      process.argv[1].length > 0 &&
+      resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isEntryPoint) {
+  runMainProcess();
+}

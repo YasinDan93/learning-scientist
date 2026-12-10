@@ -1,0 +1,22 @@
+{
+  "name": "learning-scientist",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "learning-scientist": "src/learning-scientist/cli/main.ts"
+  },
+  "engines": {
+    "bun": ">=1.3.14",
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "bun test tests",
+    "typecheck": "tsc --noEmit",
+    "build": "bun src/learning-scientist/release/build.ts --out ../learning-scientist-dist --targets host"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.14",
+    "typescript": "6.0.3"
+  }
+}

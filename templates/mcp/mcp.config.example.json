@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "workspaces": [
+    { "path": "<ABSOLUTE PATH OF A PROJECT>", "authenticatedPrincipal": "<YOUR NAME>" }
+  ]
+}

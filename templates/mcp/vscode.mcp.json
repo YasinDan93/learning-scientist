@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "learning-scientist": {
+      "type": "stdio",
+      "command": "${userHome}/.learning-scientist/bin/learning-scientist",
+      "args": ["mcp", "--config", "${userHome}/.learning-scientist/config/mcp.json", "--workspace", "${workspaceFolder}"]
+    }
+  }
+}

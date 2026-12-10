@@ -1,0 +1,10 @@
+{
+  "mcp": {
+    "learning-scientist": {
+      "type": "local",
+      "command": ["<HOME>/.learning-scientist/bin/learning-scientist", "mcp", "--config", "<HOME>/.learning-scientist/config/mcp.json", "--workspace", "<ABSOLUTE PATH OF A PROJECT>"],
+      "enabled": true,
+      "environment": {}
+    }
+  }
+}
