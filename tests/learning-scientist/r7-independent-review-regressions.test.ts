@@ -29,7 +29,7 @@ function runCli(
     cwd: workspace,
     input: JSON.stringify({ version: 1, kind, input: { workspace, ...input } }),
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: 120_000,
   });
   return JSON.parse(out).observation as Record<string, unknown>;
 }

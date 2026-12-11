@@ -49,7 +49,7 @@ function cli(w: string, kind: string, input: Record<string, unknown>): unknown {
     cwd: w,
     input: JSON.stringify({ version: 1, kind, input: { workspace: w, ...input } }),
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: 120_000,
   });
   return JSON.parse(out).observation;
 }

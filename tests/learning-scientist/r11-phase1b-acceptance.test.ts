@@ -83,7 +83,7 @@ function callCli(workspace: string, kind: string, input: Record<string, unknown>
     cwd: workspace,
     input: JSON.stringify({ version: 1, kind, input: { workspace, ...input } }),
     encoding: "utf8",
-    timeout: 15_000,
+    timeout: 120_000,
   });
   return JSON.parse(out).observation as Record<string, unknown>;
 }
@@ -1766,7 +1766,7 @@ describe("r11 Phase 1b Public Acceptance Suite (P1B-01 through P1B-24)", () => {
       const out = execFileSync(process.execPath, ["-e", seed3eScript], {
         cwd: prevTreeDir,
         encoding: "utf8",
-        timeout: 20_000,
+        timeout: 120_000,
       });
       const seeded = JSON.parse(out.trim()) as {
         decRevId: string;

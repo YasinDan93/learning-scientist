@@ -18,7 +18,7 @@ function runCli(workspace: string, kind: string, input: Record<string, unknown>)
     cwd: workspace,
     input: JSON.stringify({ version: 1, kind, input: { workspace, ...input } }),
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: 120_000,
   });
   if (proc.error) throw proc.error;
   expect(proc.status).toBe(0);

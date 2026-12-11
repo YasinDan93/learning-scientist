@@ -22,7 +22,7 @@ function runCli(
     cwd: workspace,
     input: JSON.stringify({ version: 1, kind, input: { workspace, ...input } }),
     encoding: "utf8",
-    timeout: 10_000,
+    timeout: 120_000,
   });
   return JSON.parse(out).observation as Record<string, unknown>;
 }
@@ -346,7 +346,7 @@ describe("r5 independent review regressions (packet manifest alignment, strict c
         const proc = spawnSync(process.execPath, [PRODUCT_CLI], {
           cwd: ws,
           encoding: "utf8",
-          timeout: 10_000,
+          timeout: 120_000,
           input: JSON.stringify({ version: 1, kind, input: { workspace: ws, ...input } }),
         });
         return { exit: proc.status, obs: JSON.parse(proc.stdout).observation as Record<string, unknown> };

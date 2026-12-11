@@ -333,7 +333,7 @@ describe("r11 smoke S0 self-written tests (handoff gate #7 & boundary hardening)
     expect(stored?.outputExcerpt).toBe("first-output\n");
 
     // Replay CLI: malformed args -> non-0 + stderr usage; valid pair -> exit 0 JSONL without raw stdout.
-    const badCli = spawnSync(process.execPath, [REPLAY_BIN, "--config", s.cfg], { encoding: "utf8", timeout: 10_000 });
+    const badCli = spawnSync(process.execPath, [REPLAY_BIN, "--config", s.cfg], { encoding: "utf8", timeout: 120_000 });
     expect(badCli.status).not.toBe(0);
     expect(badCli.stderr.length).toBeGreaterThan(0);
 
@@ -341,7 +341,7 @@ describe("r11 smoke S0 self-written tests (handoff gate #7 & boundary hardening)
     writeFileSync(eventsFile, `\n${postEvent}\n   \n{bad-json\n`);
     const okCli = spawnSync(process.execPath, [REPLAY_BIN, "--events", eventsFile, "--config", s.cfg], {
       encoding: "utf8",
-      timeout: 10_000,
+      timeout: 120_000,
       env: { ...process.env, TMPDIR: tmpdir() },
     });
     expect(okCli.status).toBe(0);

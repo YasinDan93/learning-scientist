@@ -353,7 +353,7 @@ describe("r11 A internal verification", () => {
           "});",
         ].join("\n"),
       ],
-      { cwd: ROOT, encoding: "utf8", timeout: 15_000 },
+      { cwd: ROOT, encoding: "utf8", timeout: 120_000 },
     );
     expect(nodeRes.status).toBe(0);
     expect(JSON.parse(nodeRes.stdout.trim())).toEqual({

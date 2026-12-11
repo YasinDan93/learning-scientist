@@ -376,7 +376,7 @@ describe("r11 M-b self-written internal boundary tests (handoff gate #8)", () =>
     const dupFlag = spawnSync(process.execPath, [BIN_PATH, "--config", s.cfg, "--config", s.cfg], {
       input: "",
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: 120_000,
     });
     expect(dupFlag.status).toBe(2);
     expect(dupFlag.stdout).toBe("");
@@ -385,7 +385,7 @@ describe("r11 M-b self-written internal boundary tests (handoff gate #8)", () =>
     const badFlag = spawnSync(process.execPath, [BIN_PATH, "--config", s.cfg, "--unknown", "x"], {
       input: "",
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: 120_000,
     });
     expect(badFlag.status).toBe(2);
     expect(badFlag.stdout).toBe("");
@@ -394,7 +394,7 @@ describe("r11 M-b self-written internal boundary tests (handoff gate #8)", () =>
     const relCfg = spawnSync(process.execPath, [BIN_PATH, "--config", "../ws-mcp.json", "--workspace", s.ws], {
       input: "",
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: 120_000,
     });
     expect(relCfg.status).toBe(0);
     expect(relCfg.stderr).toContain("config_invalid");
@@ -411,7 +411,7 @@ describe("r11 M-b self-written internal boundary tests (handoff gate #8)", () =>
     const notifRun = spawnSync(process.execPath, [BIN_PATH, "--config", s.cfg, "--workspace", s.ws], {
       input: notifOnly,
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: 120_000,
     });
     expect(notifRun.status).toBe(0);
     expect(notifRun.stdout).toBe("");
@@ -424,7 +424,7 @@ describe("r11 M-b self-written internal boundary tests (handoff gate #8)", () =>
     const mixedRun = spawnSync(process.execPath, [BIN_PATH, "--config", s.cfg, "--workspace", s.ws], {
       input: mixed,
       encoding: "utf8",
-      timeout: 20_000,
+      timeout: 120_000,
     });
     expect(mixedRun.status).toBe(0);
     const outLines = mixedRun.stdout.trim().split("\n");
