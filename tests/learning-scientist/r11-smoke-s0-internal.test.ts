@@ -8,7 +8,6 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -23,6 +22,7 @@ import { assessCodexVersion } from "../../src/learning-scientist/host/codex/vers
 import { createTrustedHostCapabilities } from "../../src/learning-scientist/host/trusted-intake.ts";
 import { loadM2Sidecar } from "../../src/learning-scientist/session/sidecar.ts";
 import { SqliteScientistRepository } from "../../src/learning-scientist/store/sqlite-repository.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const SUPPORTED = "0.174.0-alpha.17";
 const SID = "019a0000-0000-7000-8000-00000000a001";
@@ -40,7 +40,7 @@ afterEach(() => {
     } catch {
       // ignore
     }
-    rmSync(dir, { recursive: true, force: true });
+    removeDirWithRetry(dir);
   }
 });
 

@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { SqliteScientistRepository } from "../../src/learning-scientist/store/sqlite-repository.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const PRODUCT_CLI = resolve("src/learning-scientist/host/product-cli.mjs");
 
@@ -200,7 +201,7 @@ describe("r2 End-to-End Cross-Process Replay (Steps 1-5: capture -> settle -> fr
       expect(unrelated.observation["answer"]).toBeNull();
       expect(unrelated.observation["usedNotes"]).toEqual([]);
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 
@@ -262,7 +263,7 @@ describe("r2 End-to-End Cross-Process Replay (Steps 1-5: capture -> settle -> fr
       expect((solveStale.observation["sent"] as string[]).some((s) => s.includes("status=stale_requires_inspection"))).toBe(true);
       expect((solveStale.observation["sent"] as string[]).some((s) => s.includes(staleReason))).toBe(true);
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 
@@ -359,7 +360,7 @@ describe("r2 End-to-End Cross-Process Replay (Steps 1-5: capture -> settle -> fr
       });
       expect(t5.observation["teammateViews"]).toEqual([null]);
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 });

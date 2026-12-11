@@ -17,7 +17,7 @@ import {
 } from "./tools.ts";
 
 export const SERVER_NAME = "learning-scientist-mcp";
-export const SERVER_VERSION = "0.1.1";
+export const SERVER_VERSION = "0.1.2";
 export const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 export const SUPPORTED_PROTOCOL_VERSIONS = [
   "2025-11-25",

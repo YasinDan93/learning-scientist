@@ -5,8 +5,8 @@ import { pathToFileURL } from "node:url";
 /**
  * Dual-runtime SQLite database opener supporting BOTH `bun:sqlite` (native in Bun)
  * and `node:sqlite` (`DatabaseSync`, built into Node >= 22.18) with zero external dependencies.
- * Under Bun, returns the native `bun:sqlite` Database directly without wrapper overhead
- * unless a diagnostic SQL observer is registered for that path.
+ * Under Bun, wraps the native `bun:sqlite` Database with a bounded pool of prepared statements
+ * (re-preparing evicted handles on demand and finalizing all live statements before `close()`).
  */
 
 export interface SqliteStatementLike {
@@ -89,10 +89,107 @@ function wrapWithQueryObservers(
 
 const IS_BUN = typeof (globalThis as { readonly Bun?: unknown }).Bun !== "undefined";
 
+const MAX_LIVE_BUN_STATEMENTS = 128;
+
+interface BunStatementLike extends SqliteStatementLike {
+  finalize?(): void;
+}
+
+interface BunDatabaseLike {
+  readonly inTransaction: boolean;
+  exec(sql: string): unknown;
+  query(sql: string): BunStatementLike;
+  prepare?(sql: string): BunStatementLike;
+  close(throwOnError?: boolean): void;
+}
+
 type BunDatabaseCtor = new (
   path: string,
   options?: OpenSqliteOptions | number,
-) => SqliteDatabaseLike;
+) => BunDatabaseLike;
+
+interface TrackedBunStatement {
+  readonly sql: string;
+  native: BunStatementLike | null;
+}
+
+function wrapBunDatabase(raw: BunDatabaseLike): SqliteDatabaseLike {
+  const live = new Set<TrackedBunStatement>();
+  let closed = false;
+
+  const prepareNative = (sql: string): BunStatementLike =>
+    typeof raw.prepare === "function" ? raw.prepare(sql) : raw.query(sql);
+
+  const finalizeTracked = (slot: TrackedBunStatement): void => {
+    live.delete(slot);
+    const stmt = slot.native;
+    slot.native = null;
+    if (stmt !== null) {
+      try {
+        stmt.finalize?.();
+      } catch {
+        // best-effort statement finalization
+      }
+    }
+  };
+
+  const ensureNative = (slot: TrackedBunStatement): BunStatementLike => {
+    if (closed) {
+      return prepareNative(slot.sql);
+    }
+    if (slot.native !== null) {
+      live.delete(slot);
+      live.add(slot);
+      return slot.native;
+    }
+    while (live.size >= MAX_LIVE_BUN_STATEMENTS) {
+      const oldest = live.values().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      finalizeTracked(oldest);
+    }
+    const stmt = prepareNative(slot.sql);
+    slot.native = stmt;
+    live.add(slot);
+    return stmt;
+  };
+
+  return {
+    get inTransaction(): boolean {
+      return raw.inTransaction;
+    },
+    exec(sql: string): unknown {
+      return raw.exec(sql);
+    },
+    query(sql: string): SqliteStatementLike {
+      const slot: TrackedBunStatement = { sql, native: null };
+      ensureNative(slot);
+      return {
+        get(...params: unknown[]): unknown {
+          return ensureNative(slot).get(...params);
+        },
+        all(...params: unknown[]): unknown[] {
+          return ensureNative(slot).all(...params);
+        },
+        run(...params: unknown[]): { readonly changes: number | bigint } {
+          return ensureNative(slot).run(...params);
+        },
+      };
+    },
+    close(): void {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      for (const slot of Array.from(live)) {
+        finalizeTracked(slot);
+      }
+      live.clear();
+      raw.close();
+    },
+  };
+}
 
 interface BunSqliteConstants {
   readonly SQLITE_OPEN_READONLY: number;
@@ -219,7 +316,7 @@ export function openSqliteDatabase(
       }
       const uriReadOnlyFlags =
         bunSqliteConstants.SQLITE_OPEN_READONLY | bunSqliteConstants.SQLITE_OPEN_URI;
-      const db = new BunDatabaseClass(openTarget, uriReadOnlyFlags);
+      const db = wrapBunDatabase(new BunDatabaseClass(openTarget, uriReadOnlyFlags));
       return hasObservers ? wrapWithQueryObservers(db, observerKey) : db;
     }
     const bunOptions =
@@ -230,7 +327,7 @@ export function openSqliteDatabase(
             ...(options.readwrite !== undefined ? { readwrite: options.readwrite } : {}),
           }
         : undefined;
-    const db = new BunDatabaseClass(openTarget, bunOptions);
+    const db = wrapBunDatabase(new BunDatabaseClass(openTarget, bunOptions));
     return hasObservers ? wrapWithQueryObservers(db, observerKey) : db;
   }
   if (!NodeDatabaseSyncClass) {

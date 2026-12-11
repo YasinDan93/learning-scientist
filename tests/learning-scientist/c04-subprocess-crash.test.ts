@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,14 +10,14 @@ import {
   PROTOCOL_SCHEMA_VERSION,
   type WorkspaceCoordinates,
 } from "../../src/learning-scientist/store/types.ts";
-import { countCanaryOccurrencesOnDisk } from "./helpers.ts";
+import { countCanaryOccurrencesOnDisk, removeDirWithRetry } from "./helpers.ts";
 
 describe("C04 real OS subprocess interruption & cross-process continuation", () => {
   const dirs: string[] = [];
 
   afterEach(() => {
     while (dirs.length > 0) {
-      rmSync(dirs.pop()!, { recursive: true, force: true });
+      removeDirWithRetry(dirs.pop()!);
     }
   });
 

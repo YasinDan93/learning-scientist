@@ -269,6 +269,7 @@ export function proposeEntry(input: ProposeEntryInput): ProposeEntryResult {
       newRevisions: [rev],
       newLifecycles: [lc],
       newEvidenceEdges: [edge],
+      alignToHead: true,
       nowMs,
     });
 

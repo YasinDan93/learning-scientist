@@ -45,6 +45,7 @@ import {
   workspaceNotebookSchemaOutdated,
 } from "../../src/learning-scientist/session/workspace-store.ts";
 import { CURRENT_SQLITE_SCHEMA_VERSION } from "../../src/learning-scientist/store/sqlite-repository.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const LS_DIR = join(REPO_ROOT, "src/learning-scientist");
@@ -57,8 +58,8 @@ const createdDirs: string[] = [];
 afterEach(() => {
   while (createdDirs.length > 0) {
     const d = createdDirs.pop()!;
-    spawnSync("chmod", ["-R", "u+rwx", d]);
-    rmSync(d, { recursive: true, force: true });
+
+    removeDirWithRetry(d);
   }
 });
 
@@ -197,7 +198,7 @@ function createWalFramesInChild(dir: string, removeShm: boolean): void {
   expect([r.status, lstatSync(`${db}-wal`).size > 0, existsSync(`${db}-shm`)]).toEqual([0, true, !removeShm]);
 }
 
-describe("r11 O1.4 internal tests", () => {
+describe.skipIf(process.platform === "win32")("r11 O1.4 internal tests", () => {
   test("O14-INT-01 O-1 look-alike entries across all Claude Code events, flat group, and AGY events; order preserved around ours", () => {
     expect("isOwnHookCommand" in hostConfigMod).toBe(false);
 

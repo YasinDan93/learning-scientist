@@ -8,14 +8,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runLearningScientistCli } from "../../src/learning-scientist/cli/main.ts";
 import { createLearningMcpServer } from "../../src/learning-scientist/mcp/server.ts";
+import { NO_AUTHORIZED_NOTEBOOK_HINT } from "../../src/learning-scientist/mcp/tools.ts";
 import { externalWorkspaceDir } from "../../src/learning-scientist/session/storage-locator.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const NOW_MS = Date.UTC(2026, 11, 22, 8, 0, 0);
 
 const createdDirs: string[] = [];
 afterEach(() => {
   while (createdDirs.length > 0) {
-    rmSync(createdDirs.pop()!, { recursive: true, force: true });
+    removeDirWithRetry(createdDirs.pop()!);
   }
 });
 
@@ -141,6 +143,7 @@ describe("r11 O1.9 internal tests", () => {
         status: "no_authorized_notebook",
         deliveryId: null,
         contextBytes: 0,
+        hint: NO_AUTHORIZED_NOTEBOOK_HINT,
       });
       expect("context" in r.structuredContent).toBe(false);
       expect(r.content).toEqual([{ type: "text", text: "" }]);

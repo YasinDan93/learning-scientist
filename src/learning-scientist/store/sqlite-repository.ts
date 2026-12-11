@@ -2112,7 +2112,7 @@ export class SqliteScientistRepository implements ScientistRepository {
               const priorDisp = priorReceipt?.dispositions.find((d) => d.eventId === disp.eventId);
               if (
                 !priorDisp ||
-                priorDisp.sequence !== disp.sequence ||
+                (!request.alignToHead && priorDisp.sequence !== disp.sequence) ||
                 priorDisp.kind !== disp.kind ||
                 (priorDisp.publishedRevisionId ?? null) !== (disp.publishedRevisionId ?? null)
               ) {
@@ -2181,6 +2181,138 @@ export class SqliteScientistRepository implements ScientistRepository {
           }
         }
 
+        // 5a. Optional single-writer head alignment (r11 O1.15 R-1):
+        // Within the same IMMEDIATE transaction, renumber uncommitted events after contiguousCursor
+        // so this request's events sit at contiguousCursor + 1..k while all other uncommitted events
+        // remain preserved behind them in original relative order, and adopt current snapshotRevision.
+        // A savepoint guarantees that any rejected settle leaves `ingested_events` untouched.
+        let alignSavepointActive = false;
+        const rollbackAlignSavepoint = (): void => {
+          if (!alignSavepointActive) return;
+          alignSavepointActive = false;
+          if (this.db.inTransaction) {
+            this.db.exec("ROLLBACK TO SAVEPOINT ls_align_head; RELEASE SAVEPOINT ls_align_head;");
+          }
+        };
+        const releaseAlignSavepoint = (): void => {
+          if (!alignSavepointActive) return;
+          alignSavepointActive = false;
+          this.db.exec("RELEASE SAVEPOINT ls_align_head;");
+        };
+
+        try {
+        let effectiveDispositions: readonly EventDisposition[] = request.dispositions;
+        let effectiveExpectedSnapshotRevision = request.expectedSnapshotRevision;
+        if (request.alignToHead === true && committedCount === 0) {
+          effectiveExpectedSnapshotRevision = stream.snapshotRevision;
+          const requestedEventIdSet = new Set<string>();
+          let hasDuplicateEventId = false;
+          for (const disp of request.dispositions) {
+            if (requestedEventIdSet.has(disp.eventId)) {
+              hasDuplicateEventId = true;
+              break;
+            }
+            requestedEventIdSet.add(disp.eventId);
+          }
+          if (!hasDuplicateEventId) {
+            const unsettledRows = this.db
+              .query(
+                `SELECT event_id, sequence
+                 FROM ingested_events
+                 WHERE project_namespace = ? AND worktree_id = ?
+                   AND task_stream_id = ? AND workspace_epoch_id = ?
+                   AND sequence > ?
+                 ORDER BY sequence ASC`,
+              )
+              .all(
+                request.coords.projectNamespace,
+                request.coords.worktreeId,
+                request.coords.taskStreamId,
+                request.coords.workspaceEpochId,
+                stream.contiguousCursor,
+              ) as Array<{ event_id: string; sequence: number }>;
+
+            const unsettledById = new Map<string, number>();
+            for (const row of unsettledRows) {
+              unsettledById.set(row.event_id, row.sequence);
+            }
+            const allRequestedUnsettled = request.dispositions.every((d) => unsettledById.has(d.eventId));
+            if (allRequestedUnsettled) {
+              const requestedInOrder = [...request.dispositions]
+                .sort((a, b) => a.sequence - b.sequence)
+                .map((d) => d.eventId);
+              const otherEventIds = unsettledRows
+                .filter((row) => !requestedEventIdSet.has(row.event_id))
+                .map((row) => row.event_id);
+              const desiredOrder = [...requestedInOrder, ...otherEventIds];
+
+              const targetSeqByEventId = new Map<string, number>();
+              let needsDbRenumber = false;
+              for (let i = 0; i < desiredOrder.length; i += 1) {
+                const eventId = desiredOrder[i]!;
+                const targetSeq = stream.contiguousCursor + 1 + i;
+                targetSeqByEventId.set(eventId, targetSeq);
+                if (unsettledById.get(eventId) !== targetSeq) {
+                  needsDbRenumber = true;
+                }
+              }
+
+              if (needsDbRenumber) {
+                const maxSeqRow = this.db
+                  .query(
+                    `SELECT MAX(sequence) AS max_seq
+                     FROM ingested_events
+                     WHERE project_namespace = ? AND worktree_id = ?
+                       AND task_stream_id = ? AND workspace_epoch_id = ?`,
+                  )
+                  .get(
+                    request.coords.projectNamespace,
+                    request.coords.worktreeId,
+                    request.coords.taskStreamId,
+                    request.coords.workspaceEpochId,
+                  ) as { max_seq: number | null } | null;
+                const tempBase =
+                  Math.max(stream.contiguousCursor, stream.lastIngestedSeq, maxSeqRow?.max_seq ?? 0) + 1;
+                this.db.exec("SAVEPOINT ls_align_head;");
+                alignSavepointActive = true;
+                const updateSeqStmt = this.db.query(
+                  `UPDATE ingested_events
+                   SET sequence = ?
+                   WHERE project_namespace = ? AND worktree_id = ?
+                     AND task_stream_id = ? AND workspace_epoch_id = ?
+                     AND event_id = ?`,
+                );
+                // Two-phase renumber avoids UNIQUE (stream, sequence) collisions.
+                for (let i = 0; i < desiredOrder.length; i += 1) {
+                  updateSeqStmt.run(
+                    tempBase + i,
+                    request.coords.projectNamespace,
+                    request.coords.worktreeId,
+                    request.coords.taskStreamId,
+                    request.coords.workspaceEpochId,
+                    desiredOrder[i]!,
+                  );
+                }
+                for (let i = 0; i < desiredOrder.length; i += 1) {
+                  updateSeqStmt.run(
+                    stream.contiguousCursor + 1 + i,
+                    request.coords.projectNamespace,
+                    request.coords.worktreeId,
+                    request.coords.taskStreamId,
+                    request.coords.workspaceEpochId,
+                    desiredOrder[i]!,
+                  );
+                }
+              }
+
+              effectiveDispositions = request.dispositions.map((disp) => ({
+                ...disp,
+                sequence: targetSeqByEventId.get(disp.eventId)!,
+              }));
+            }
+          }
+        }
+
         // 5b. Phase 1b pre-conflict supersession validation (batch uniqueness, target ownership,
         // full originating event identity/sequence/payloadDigest/source-grant, entry-kind scope,
         // pre-written verification proofs, and acyclicity) — rejects BEFORE any ConflictRecord write!
@@ -2189,7 +2321,7 @@ export class SqliteScientistRepository implements ScientistRepository {
           projectNamespace: request.coords.projectNamespace,
           newRevisions: request.newRevisions,
           newEvidenceEdges: request.newEvidenceEdges,
-          dispositions: request.dispositions,
+          dispositions: effectiveDispositions,
           eventPayloadDigests: request.eventPayloadDigests,
           lookupRevision: (id) => this.getRevision(id),
           lookupLifecycle: (id) => this.getLifecycle(id),
@@ -2267,6 +2399,7 @@ export class SqliteScientistRepository implements ScientistRepository {
             incoming,
           );
           if (competing) {
+            rollbackAlignSavepoint();
             const conflict = this.recordCompetingConflictInTx(
               request.coords,
               incoming,
@@ -2274,7 +2407,7 @@ export class SqliteScientistRepository implements ScientistRepository {
               baseRevId,
               request.writerId,
               request.commitId,
-              request.dispositions[0]!.eventId,
+              effectiveDispositions[0]!.eventId,
               request.nowMs,
             );
             return {
@@ -2305,6 +2438,7 @@ export class SqliteScientistRepository implements ScientistRepository {
           });
           if (!headCheck.ok) {
             if (headCheck.kind === "competing_with_active_head") {
+              rollbackAlignSavepoint();
               const conflict = this.recordCompetingConflictInTx(
                 request.coords,
                 headCheck.incoming,
@@ -2312,7 +2446,7 @@ export class SqliteScientistRepository implements ScientistRepository {
                 headCheck.targetRevisionId,
                 request.writerId,
                 request.commitId,
-                request.dispositions[0]!.eventId,
+                effectiveDispositions[0]!.eventId,
                 request.nowMs,
               );
               return {
@@ -2333,7 +2467,7 @@ export class SqliteScientistRepository implements ScientistRepository {
         }
 
         // 7. Compare-and-swap check on snapshot_revision.
-        if (stream.snapshotRevision !== request.expectedSnapshotRevision) {
+        if (stream.snapshotRevision !== effectiveExpectedSnapshotRevision) {
           return {
             status: "conflict",
             reason: "stale_snapshot",
@@ -2352,7 +2486,7 @@ export class SqliteScientistRepository implements ScientistRepository {
           };
         }
 
-        const sorted = [...request.dispositions].sort((a, b) => a.sequence - b.sequence);
+        const sorted = [...effectiveDispositions].sort((a, b) => a.sequence - b.sequence);
         let expectedSeq = stream.contiguousCursor + 1;
         for (const disp of sorted) {
           if (disp.sequence !== expectedSeq) {
@@ -2821,7 +2955,11 @@ export class SqliteScientistRepository implements ScientistRepository {
             );
         }
 
+        releaseAlignSavepoint();
         return { status: "published", receipt, snapshot };
+        } finally {
+          rollbackAlignSavepoint();
+        }
       });
     } catch (error) {
       if (error instanceof SqliteBusyExhaustedError) {

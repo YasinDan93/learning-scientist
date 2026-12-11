@@ -219,7 +219,7 @@ describe("r11 Phase 1a/1b static guards: aggregated F1/F2, strict F3, AST DAG ac
   test("F1-agg & F2-agg: total regex sites and domain words across host/session/extraction (.ts/.mts/.mjs/.js) never exceed r10 baseline (76/39)", () => {
     const subdirs = ["host", "session", "extraction"];
     const files = subdirs.flatMap((d) => walkModuleFiles(join(LS_ROOT, d)));
-    expect(files.some((f) => f.endsWith("host/product-cli.mjs"))).toBe(true);
+    expect(files.some((f) => f.replaceAll("\\", "/").endsWith("host/product-cli.mjs"))).toBe(true);
     expect(files.length).toBeGreaterThanOrEqual(10);
 
     let totalRegex = 0;

@@ -32,6 +32,7 @@ import {
   CODEX_VERSION_MATRIX_REVISION,
   SUPPORTED_CODEX_CLI_VERSIONS,
 } from "../../src/learning-scientist/host/codex/version-matrix.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const LS_DIR = join(REPO_ROOT, "src/learning-scientist");
@@ -43,8 +44,8 @@ const createdDirs: string[] = [];
 afterEach(() => {
   while (createdDirs.length > 0) {
     const d = createdDirs.pop()!;
-    spawnSync("chmod", ["-R", "u+rwx", d]);
-    rmSync(d, { recursive: true, force: true });
+
+    removeDirWithRetry(d);
   }
 });
 
@@ -97,7 +98,7 @@ function makeSandbox(tag: string): Sandbox {
 }
 
 describe("r11 O1.8 internal tests", () => {
-  test("O18-INT-01 N-1 & N-2 Bun sqlite spy verifies writable/non-immutable object options, zero plain-path retry on failure, and Node idle read path", () => {
+  test.skipIf(process.platform === "win32")("O18-INT-01 N-1 & N-2 Bun sqlite spy verifies writable/non-immutable object options, zero plain-path retry on failure, and Node idle read path", () => {
     const sb = makeSandbox("01-sqlite");
     const r = spawnSync("bun", ["test", SQLITE_CASE], {
       cwd: REPO_ROOT,

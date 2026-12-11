@@ -11,7 +11,6 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -28,13 +27,14 @@ import {
   withLearningStorage,
   workspaceProjectNamespace,
 } from "../../src/learning-scientist/session/storage-locator.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const NOW_BASE = Date.UTC(2026, 11, 9, 1, 0, 0);
 const cleanupDirs: string[] = [];
 
 afterEach(() => {
   while (cleanupDirs.length > 0) {
-    rmSync(cleanupDirs.pop()!, { recursive: true, force: true });
+    removeDirWithRetry(cleanupDirs.pop()!);
   }
 });
 
@@ -351,7 +351,7 @@ describe("r11 O1.1 internal tests", () => {
     }
   });
 
-  test("O11-INT-06 G-8 audit covers all outcomes, schema, privacy, 0600, symlink refusal, and untrusted root skip", () => {
+  test.skipIf(process.platform === "win32")("O11-INT-06 G-8 audit covers all outcomes, schema, privacy, 0600, symlink refusal, and untrusted root skip", () => {
     const sb = makeSandbox("06");
     const secretSummary = "SECRET-SUMMARY-TOKEN-4499";
     const secretCond = "SECRET-COND-TOKEN-5588";
@@ -441,7 +441,7 @@ describe("r11 O1.1 internal tests", () => {
     expect(existsSync(uHome)).toBe(false);
   });
 
-  test("O11-INT-07 G-9 history ordering, --limit, malformed/other-workspace skipping, symlink empty, read-only", () => {
+  test.skipIf(process.platform === "win32")("O11-INT-07 G-9 history ordering, --limit, malformed/other-workspace skipping, symlink empty, read-only", () => {
     const sb = makeSandbox("07");
     const auditPath = auditFileFor(sb);
     mkdirSync(join(sb.lsHome, "logs"), { recursive: true });

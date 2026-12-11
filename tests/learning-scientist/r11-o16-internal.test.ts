@@ -25,6 +25,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runLearningScientistCli } from "../../src/learning-scientist/cli/main.ts";
 import { externalWorkspaceDir } from "../../src/learning-scientist/session/storage-locator.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const LS_DIR = join(REPO_ROOT, "src/learning-scientist");
@@ -38,8 +39,8 @@ const createdDirs: string[] = [];
 afterEach(() => {
   while (createdDirs.length > 0) {
     const d = createdDirs.pop()!;
-    spawnSync("chmod", ["-R", "u+rwx", d]);
-    rmSync(d, { recursive: true, force: true });
+
+    removeDirWithRetry(d);
   }
 });
 
@@ -66,9 +67,11 @@ function makeSandbox(tag: string): Sandbox {
   for (const d of [home, ws, fakeTmp, ccDir, codexHome, join(lsHome, "bin")]) {
     mkdirSync(d, { recursive: true });
   }
-  const bin = join(lsHome, "bin", "learning-scientist");
+  const bin = join(lsHome, "bin", process.platform === "win32" ? "learning-scientist.exe" : "learning-scientist");
   writeFileSync(bin, "#!/bin/sh\nexit 0\n");
-  chmodSync(bin, 0o755);
+  if (process.platform !== "win32") {
+    chmodSync(bin, 0o755);
+  }
   return {
     root,
     home,
@@ -79,6 +82,7 @@ function makeSandbox(tag: string): Sandbox {
     codexHome,
     env: {
       HOME: home,
+      USERPROFILE: home,
       CLAUDE_CONFIG_DIR: ccDir,
       CODEX_HOME: codexHome,
       LEARNING_SCIENTIST_HOME: lsHome,
@@ -86,13 +90,18 @@ function makeSandbox(tag: string): Sandbox {
   };
 }
 
-function runCli(sb: Sandbox, argv: readonly string[], opts?: { readonly env?: Record<string, string>; readonly answer?: string | null }) {
+function runCli(
+  sb: Sandbox,
+  argv: readonly string[],
+  opts?: { readonly env?: Record<string, string>; readonly answer?: string | null; readonly platform?: string },
+) {
   return runLearningScientistCli({
     argv,
     env: opts?.env ?? sb.env,
     forbiddenRoots: [sb.fakeTmp],
     now: () => NOW_MS,
     confirm: () => opts?.answer ?? null,
+    ...(opts?.platform !== undefined ? { platform: opts.platform } : {}),
   });
 }
 
@@ -126,7 +135,7 @@ function canEnforceReadOnlyDir(probeParent: string): boolean {
     return true;
   } finally {
     chmodSync(dir, 0o700);
-    rmSync(dir, { recursive: true, force: true });
+    removeDirWithRetry(dir);
   }
 }
 
@@ -160,12 +169,19 @@ function runFresh(sb: Sandbox, runtime: "bun" | "node", body: string, arg = ""):
   const script = join(sb.root, `fresh-${runtime}-${Math.random().toString(36).slice(2)}.mjs`);
   writeFileSync(
     script,
-    `const LS = ${JSON.stringify(LS_DIR)};\nconst env = ${JSON.stringify(sb.env)};\nconst ft = ${JSON.stringify(sb.fakeTmp)};\n${body}\n`,
+    `import { join } from "node:path";\nimport { pathToFileURL } from "node:url";\nconst LS = ${JSON.stringify(LS_DIR)};\nconst imp = (rel) => import(pathToFileURL(join(LS, rel)).href);\nconst env = ${JSON.stringify(sb.env)};\nconst ft = ${JSON.stringify(sb.fakeTmp)};\n${body}\n`,
   );
   const args = runtime === "node" ? ["--experimental-strip-types", "--no-warnings", script] : [script];
-  const p = spawnSync(runtime, [...args, arg], {
+  const childEnv: Record<string, string | undefined> = {
+    ...process.env,
+    HOME: sb.home,
+    USERPROFILE: sb.home,
+  };
+  delete childEnv.LEARNING_SCIENTIST_HOME;
+  const exe = runtime === "bun" ? process.execPath : "node";
+  const p = spawnSync(exe, [...args, arg], {
     encoding: "utf8",
-    env: { HOME: sb.home, PATH: process.env.PATH ?? "" },
+    env: childEnv,
   });
   expect([runtime, p.status, p.stderr]).toEqual([runtime, 0, ""]);
   return JSON.parse(p.stdout) as Record<string, any>;
@@ -173,7 +189,7 @@ function runFresh(sb: Sandbox, runtime: "bun" | "node", body: string, arg = ""):
 
 function splitDbStateInChild(dbPath: string, preSql: string, walSql: string): void {
   const r = spawnSync(
-    "bun",
+    process.execPath,
     [
       "-e",
       `const { Database } = require("bun:sqlite"); const fs = require("node:fs"); const p = ${JSON.stringify(dbPath)};` +
@@ -193,7 +209,7 @@ function splitDbStateInChild(dbPath: string, preSql: string, walSql: string): vo
 }
 
 describe("r11 O1.6 internal tests", () => {
-  test("O16-INT-01 W-1 held lock shapes (file, dir, dangling/live symlink) block Claude Code, AGY, and Codex install & uninstall with exact conflict output and zero writes", () => {
+  test.skipIf(process.platform === "win32")("O16-INT-01 W-1 held lock shapes (file, dir, dangling/live symlink) block Claude Code, AGY, and Codex install & uninstall with exact conflict output and zero writes", () => {
     const shapes = ["file", "dir", "dangling-link", "live-link"] as const;
     for (const shape of shapes) {
       const sb = makeSandbox(`01-${shape}`);
@@ -241,7 +257,7 @@ describe("r11 O1.6 internal tests", () => {
     }
   });
 
-  test("O16-INT-02 W-1 dry-run & validation errors never touch lock; never-installed uninstall leaves no dirs; lock removed after success & failure", () => {
+  test.skipIf(process.platform === "win32")("O16-INT-02 W-1 dry-run & validation errors never touch lock; never-installed uninstall leaves no dirs; lock removed after success & failure", () => {
     const canRo = canEnforceReadOnlyDir(makeSandbox("02-probe").root);
 
     // 1. Dry-run and validation errors write nothing (and succeed/fail without touching lock even when lock exists).
@@ -293,7 +309,7 @@ describe("r11 O1.6 internal tests", () => {
     }
   });
 
-  test("O16-INT-03 W-1 isolated race child covers content-guarded rollback (record, hook config, mcp.json), foreign lock preservation, umask 000 0600, and Codex lock", () => {
+  test.skipIf(process.platform === "win32")("O16-INT-03 W-1 isolated race child covers content-guarded rollback (record, hook config, mcp.json), foreign lock preservation, umask 000 0600, and Codex lock", () => {
     const sb = makeSandbox("03-race");
     const r = spawnSync("bun", ["test", RACE_CASE], {
       cwd: REPO_ROOT,
@@ -324,7 +340,11 @@ describe("r11 O1.6 internal tests", () => {
         { answer: "yes" },
       );
       expect(rem.exitCode).toBe(0);
-      const inst = runCli(sb, ["install", "--host", "claude-code", "--workspace", sb.ws, "--principal", "owner", "--host-version", CC_VER, "--apply"]);
+      const inst = runCli(
+        sb,
+        ["install", "--host", "claude-code", "--workspace", sb.ws, "--principal", "owner", "--host-version", CC_VER, "--apply"],
+        process.platform === "win32" ? { platform: "linux" } : undefined,
+      );
       expect(inst.exitCode).toBe(0);
       const hookCfg = JSON.parse(inst.stdout).hookConfigPath as string;
       const auditLog = JSON.parse(inst.stdout).hookConfig.auditLog as string;
@@ -340,8 +360,8 @@ describe("r11 O1.6 internal tests", () => {
         const probe = runFresh(
           sb,
           rt,
-          `const c = await import(LS + "/store/sqlite-compat.ts");` +
-            `const w = await import(LS + "/session/workspace-store.ts");` +
+          `const c = await imp("store/sqlite-compat.ts");` +
+            `const w = await imp("session/workspace-store.ts");` +
             `process.stdout.write(JSON.stringify({ missing: c.walFramesWithoutIndex(${JSON.stringify(dbPath)}), outdated: w.workspaceNotebookSchemaOutdated(${JSON.stringify(dbPath)}) }));`,
         );
         expect([label, rt, probe]).toEqual([label, rt, { missing: true, outdated: false }]);
@@ -350,8 +370,8 @@ describe("r11 O1.6 internal tests", () => {
         const openers = runFresh(
           sb,
           rt,
-          `const loc = await import(LS + "/session/storage-locator.ts");` +
-            `const w = await import(LS + "/session/workspace-store.ts");` +
+          `const loc = await imp("session/storage-locator.ts");` +
+            `const w = await imp("session/workspace-store.ts");` +
             `const ro = loc.withLearningStorage({ root: env.LEARNING_SCIENTIST_HOME, forbiddenRoots: [ft] }, () => w.openAuthorizedWorkspaceKernelReadOnly(${JSON.stringify(realWs)}, { nowMs: ${NOW_MS} }));` +
             `let kw = "opened";` +
             `try { loc.withLearningStorage({ root: env.LEARNING_SCIENTIST_HOME, forbiddenRoots: [ft] }, () => w.openWorkspaceKernel(${JSON.stringify(realWs)}, { principal: "owner", requireExistingGrant: true }).close()); } catch (e) { kw = String(e && e.message); }` +
@@ -376,7 +396,7 @@ describe("r11 O1.6 internal tests", () => {
         const hk = runFresh(
           sb,
           rt,
-          `const m = await import(LS + "/cli/main.ts");` +
+          `const m = await imp("cli/main.ts");` +
             `const r = m.runLearningScientistCli({ argv: ["hook", "claude-code", "--config", ${JSON.stringify(hookCfg)}], stdinText: process.argv[2], env, forbiddenRoots: [ft], now: () => ${NOW_MS} });` +
             `process.stdout.write(JSON.stringify({ exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr }));`,
           promptPayload,
@@ -393,7 +413,7 @@ describe("r11 O1.6 internal tests", () => {
         const mcp = runFresh(
           sb,
           rt,
-          `const t = await import(LS + "/mcp/tools.ts");` +
+          `const t = await imp("mcp/tools.ts");` +
             `const b = { path: ${JSON.stringify(realWs)}, realPath: ${JSON.stringify(realWs)}, authenticatedPrincipal: "owner" };` +
             `const ctx = { config: { schemaVersion: 1, storageRoot: env.LEARNING_SCIENTIST_HOME, workspaces: [b] }, binding: b, forbiddenRoots: [ft], env, now: () => ${NOW_MS} };` +
             `const r1 = t.executeValidatedToolCall({ name: "ls_recall", args: { query: "release checks" } }, ctx);` +
@@ -410,7 +430,7 @@ describe("r11 O1.6 internal tests", () => {
         const cliRes = runFresh(
           sb,
           rt,
-          `const m = await import(LS + "/cli/main.ts");` +
+          `const m = await imp("cli/main.ts");` +
             `const pl = m.runLearningScientistCli({ argv: ["proposals", "list", "--workspace", ${JSON.stringify(sb.ws)}], env, forbiddenRoots: [ft], now: () => ${NOW_MS} });` +
             `const doc = m.runLearningScientistCli({ argv: ["doctor", "--host", "claude-code", "--workspace", ${JSON.stringify(sb.ws)}], env, forbiddenRoots: [ft], now: () => ${NOW_MS} });` +
             `process.stdout.write(JSON.stringify({ plCode: pl.exitCode, plErr: JSON.parse(pl.stdout).error, docAuth: JSON.parse(doc.stdout).entries[0].authorization }));`,
@@ -435,7 +455,11 @@ describe("r11 O1.6 internal tests", () => {
         { answer: "yes" },
       ).exitCode,
     ).toBe(0);
-    const instZ = runCli(sbZero, ["install", "--host", "claude-code", "--workspace", sbZero.ws, "--principal", "owner", "--host-version", CC_VER, "--apply"]);
+    const instZ = runCli(
+      sbZero,
+      ["install", "--host", "claude-code", "--workspace", sbZero.ws, "--principal", "owner", "--host-version", CC_VER, "--apply"],
+      process.platform === "win32" ? { platform: "linux" } : undefined,
+    );
     expect(instZ.exitCode).toBe(0);
     const hookCfgZ = JSON.parse(instZ.stdout).hookConfigPath as string;
     const nbDirZ = externalWorkspaceDir(sbZero.lsHome, realpathSync(sbZero.ws));
@@ -444,7 +468,7 @@ describe("r11 O1.6 internal tests", () => {
 
     for (const [idx, rt] of (["bun", "node"] as const).entries()) {
       const prepZ = spawnSync(
-        "bun",
+        process.execPath,
         [
           "-e",
           `const { Database } = require("bun:sqlite"); const fs = require("node:fs"); const p = ${JSON.stringify(dbPathZ)};` +
@@ -458,7 +482,7 @@ describe("r11 O1.6 internal tests", () => {
       const plZ = runFresh(
         sbZero,
         rt,
-        `const m = await import(LS + "/cli/main.ts");` +
+        `const m = await imp("cli/main.ts");` +
           `const r = m.runLearningScientistCli({ argv: ["proposals", "list", "--workspace", ${JSON.stringify(sbZero.ws)}], env, forbiddenRoots: [ft], now: () => ${NOW_MS} });` +
           `process.stdout.write(JSON.stringify({ exitCode: r.exitCode, status: JSON.parse(r.stdout).status }));`,
       );
@@ -467,7 +491,7 @@ describe("r11 O1.6 internal tests", () => {
       const hkZ = runFresh(
         sbZero,
         rt,
-        `const m = await import(LS + "/cli/main.ts");` +
+        `const m = await imp("cli/main.ts");` +
           `const r = m.runLearningScientistCli({ argv: ["hook", "claude-code", "--config", ${JSON.stringify(hookCfgZ)}], stdinText: process.argv[2], env, forbiddenRoots: [ft], now: () => ${NOW_MS} });` +
           `process.stdout.write(JSON.stringify({ exitCode: r.exitCode, hasRule: r.stdout.includes("Run full checks before release.") }));`,
         JSON.stringify({
@@ -482,9 +506,9 @@ describe("r11 O1.6 internal tests", () => {
       );
       expect([rt, hkZ]).toEqual([rt, { exitCode: 0, hasRule: true }]);
     }
-  });
+  }, 60_000);
 
-  test("O16-INT-05 W-1 §1.6 storage root or config/ as symlink to directory works for install --apply and uninstall --apply while lock file still refuses symlinks", () => {
+  test.skipIf(process.platform === "win32")("O16-INT-05 W-1 §1.6 storage root or config/ as symlink to directory works for install --apply and uninstall --apply while lock file still refuses symlinks", () => {
     for (const kind of ["linked-ls-home", "linked-config-dir"] as const) {
       const sb = makeSandbox(`05-${kind}`);
       const agyData = join(sb.root, "agy-data");

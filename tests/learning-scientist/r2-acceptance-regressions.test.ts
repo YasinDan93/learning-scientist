@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -40,16 +40,14 @@ import {
   BoundedVerifier,
   classifyInvestigationQuestion,
 } from "../../src/learning-scientist/verification/bounded-verifier.ts";
-import {
-  createMemoryFixture,
+import { createMemoryFixture,
   createTempSqliteFixture,
   initGitStream,
   makeEvidence,
   makeGrant,
   makeLifecycle,
   makeRevision,
-  seedPublishedNote,
-} from "./helpers.ts";
+  seedPublishedNote, removeDirWithRetry } from "./helpers.ts";
 
 describe("r2 Work Group 1 (1B-1): durable target validation for inherited_open_question & recorded_conflict + consumed event source-grant recheck", () => {
   for (const backend of ["memory", "sqlite"] as const) {
@@ -974,7 +972,7 @@ describe("r2 Work Groups 4-8: 2B premise/prefetch, 2C split isolation, 2D/3A ver
       expect(codexConf.validateDeliveryReceipt({ deliveryId: "d1", packetId: "p1", mode: "compose", usage: { unit: "tokens", input: -5 } }).ok).toBe(false);
       expect(codexConf.validateDeliveryReceipt({ deliveryId: "d1", packetId: "p1", mode: "compose", usage: "unknown" }).ok).toBe(true);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeDirWithRetry(dir);
     }
   });
 });

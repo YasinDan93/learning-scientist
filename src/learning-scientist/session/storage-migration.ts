@@ -56,13 +56,21 @@ function refused(reason: string, projectNamespace: string | null): MigrateWorksp
 function lstatSafe(targetPath: string): {
   readonly exists: boolean; readonly code: string | null;
   readonly isSymlink: boolean; readonly isFile: boolean; readonly isDirectory: boolean;
+  readonly mode: number;
 } {
   try {
     const st = lstatSync(targetPath);
-    return { exists: true, code: null, isSymlink: st.isSymbolicLink(), isFile: st.isFile(), isDirectory: st.isDirectory() };
+    return {
+      exists: true, code: null,
+      isSymlink: st.isSymbolicLink(), isFile: st.isFile(), isDirectory: st.isDirectory(),
+      mode: st.mode & 0o777,
+    };
   } catch (err) {
     const code = (err as { readonly code?: unknown } | null)?.code;
-    return { exists: false, code: typeof code === "string" ? code : "UNKNOWN", isSymlink: false, isFile: false, isDirectory: false };
+    return {
+      exists: false, code: typeof code === "string" ? code : "UNKNOWN",
+      isSymlink: false, isFile: false, isDirectory: false, mode: 0,
+    };
   }
 }
 
@@ -181,9 +189,10 @@ export function migrateWorkspaceStorage(input: MigrateWorkspaceStorageInput): Mi
       return refused("migrated_store_missing", projectNamespace);
     }
 
-    // M-1 steps 5 & 6: lock check and non-regular entry rejection.
+    // M-1 steps 5 & 6: lock check, non-regular entry rejection, and pre-open mode snapshot.
     const legacyStat = lstatSafe(legacyDir);
     let legacyEntries: string[] = [];
+    const preOpenModes = new Map<string, number>();
     if (legacyStat.exists) {
       if (legacyStat.isSymlink || !legacyStat.isDirectory) return refused("unexpected_entry", projectNamespace);
       if (lstatSafe(join(legacyDir, "m2-state.lock")).exists) return refused("workspace_busy", projectNamespace);
@@ -191,6 +200,7 @@ export function migrateWorkspaceStorage(input: MigrateWorkspaceStorageInput): Mi
       for (const name of legacyEntries) {
         const st = lstatSafe(join(legacyDir, name));
         if (!st.exists || st.isSymlink || !st.isFile) return refused("unexpected_entry", projectNamespace);
+        preOpenModes.set(name, st.mode);
       }
     } else if (legacyStat.code !== "ENOENT") {
       return refused("unexpected_entry", projectNamespace);
@@ -250,14 +260,15 @@ export function migrateWorkspaceStorage(input: MigrateWorkspaceStorageInput): Mi
       return refused("verification_failed", projectNamespace);
     }
 
-    // M-1 step 10: write marker and best-effort read-only chmod on old files (strip write bits only, S-4).
+    // M-1 step 10: write marker and best-effort read-only chmod on old files (never wider than pre-open or current mode, strip write bits, S-4).
     writeMarkerIfMissing(legacyDir, markerPath, projectNamespace, nowMs);
-    for (const name of legacyEntries) {
+    for (const [name, recordedMode] of preOpenModes.entries()) {
       if (name === MIGRATION_MARKER_NAME) continue;
       try {
         const legacyFile = join(legacyDir, name);
-        const currentMode = lstatSync(legacyFile).mode & 0o777;
-        chmodSync(legacyFile, currentMode & 0o555);
+        const st = lstatSafe(legacyFile);
+        if (!st.exists || st.isSymlink || !st.isFile) continue;
+        chmodSync(legacyFile, (recordedMode & st.mode) & 0o555);
       } catch {
         // best-effort read-only preservation
       }

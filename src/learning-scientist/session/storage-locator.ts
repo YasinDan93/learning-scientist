@@ -187,16 +187,23 @@ export function externalWorkspaceDir(root: string, workspace: string): string {
 }
 
 function dirHasSymlinkEntry(dirPath: string): boolean {
+  let names: string[];
   try {
-    const names = readdirSync(dirPath);
-    for (let i = 0; i < names.length; i += 1) {
-      const st = lstatSync(join(dirPath, names[i]!));
-      if (st.isSymbolicLink()) return true;
-    }
-    return false;
+    names = readdirSync(dirPath);
   } catch {
     return true;
   }
+  for (let i = 0; i < names.length; i += 1) {
+    try {
+      const st = lstatSync(join(dirPath, names[i]!));
+      if (st.isSymbolicLink()) return true;
+    } catch (err) {
+      const code = (err as { readonly code?: unknown } | null)?.code;
+      if (code === "ENOENT") continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 export function resolveLearningStorage(

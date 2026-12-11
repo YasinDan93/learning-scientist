@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SimulatedHostAdapter } from "../../src/learning-scientist/host/adapter-seam.ts";
@@ -15,8 +15,7 @@ import {
   syncCanonicalSha256,
   type PendingEventRecord,
 } from "../../src/learning-scientist/store/types.ts";
-import {
-  countCanaryOccurrencesOnDisk,
+import { countCanaryOccurrencesOnDisk,
   createMemoryFixture,
   createTempSqliteFixture,
   initGitStream,
@@ -25,8 +24,7 @@ import {
   makeLifecycle,
   makeRevision,
   seedPublishedNote,
-  type TempSqliteFixture,
-} from "./helpers.ts";
+  type TempSqliteFixture, removeDirWithRetry } from "./helpers.ts";
 
 describe("Codex 1B-1 Round-2 review: all 7 P1 counterexamples & 3 secondary findings", () => {
   const fixtures: TempSqliteFixture[] = [];
@@ -34,7 +32,7 @@ describe("Codex 1B-1 Round-2 review: all 7 P1 counterexamples & 3 secondary find
 
   afterEach(() => {
     while (fixtures.length > 0) fixtures.pop()!.cleanup();
-    while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    while (tempDirs.length > 0) removeDirWithRetry(tempDirs.pop()!);
   });
 
   test("P1-R2-1: cross-project erasure refuses deleting or scrubbing another project's revisions, evidence, or conflicts (SQLite & Memory)", () => {

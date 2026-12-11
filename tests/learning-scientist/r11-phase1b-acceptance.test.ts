@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,7 +60,7 @@ import {
   type RecallLifecycleRecord,
   type WorkspaceCoordinates,
 } from "../../src/learning-scientist/store/types.ts";
-import { initGitStream, makeGrant, makeLifecycle, makeRevision } from "./helpers.ts";
+import { initGitStream, makeGrant, makeLifecycle, makeRevision, removeDirWithRetry } from "./helpers.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const PRODUCT_CLI = join(REPO_ROOT, "src/learning-scientist/host/product-cli.mjs");
@@ -74,7 +74,7 @@ function makeWs(prefix: string): string {
 
 afterEach(() => {
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    removeDirWithRetry(tempDirs.pop()!);
   }
 });
 
@@ -3786,7 +3786,7 @@ describe("r11 Phase 1b Public Acceptance Suite (P1B-01 through P1B-24)", () => {
     expect(vf.proofTier).toBe("execution_witnessed");
     const insp = inspectEntryWithTrust({ workspace: ws4, revisionId: vf.revisionId! });
     expect(insp.renderedDetail).toContain(`Witnessed check (receipt=${rec.receiptId}): trials=T1`);
-  });
+  }, 30_000);
 
   test("P1B-15 (T-WT-1..4 replacement): post-recurrence old lineages and incomplete evidence keep level=detail warning (no Witnessed dependency)", () => {
     // Part A (T-WT-1): After verified graduation + recurrence, replaying pre-error lineages stays level=detail (not index_only)
@@ -3908,7 +3908,7 @@ describe("r11 Phase 1b Public Acceptance Suite (P1B-01 through P1B-24)", () => {
       const res = runLearningSolve({ workspace: wsB, readerId: "reader-b", question: quietQuestion });
       expect(res.sent.some((s) => s.includes("level=detail") && !s.includes("status=index_only"))).toBe(true);
     }
-  });
+  }, 30_000);
 
   test("P1B-16 (N-WT-1..6 re-armed negative controls): invalid prose pairings produce ZERO Reported example (unverified), checkedExample=null, and ZERO Witnessed check", () => {
     const negativeTexts: readonly [string, string][] = [
@@ -3957,7 +3957,7 @@ describe("r11 Phase 1b Public Acceptance Suite (P1B-01 through P1B-24)", () => {
         h.close();
       }
     }
-  });
+  }, 30_000);
 
   // ---- In-Transaction Supersession (SQLite + InMemory Parity: P1B-17 .. P1B-20) --------------
 

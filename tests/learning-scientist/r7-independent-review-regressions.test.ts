@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -16,6 +16,7 @@ import {
   dispatchManagementWebRequest,
   getManagementStoragePath,
 } from "../../src/learning-scientist/management/web-server.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const PRODUCT_CLI = resolve(import.meta.dir, "../../src/learning-scientist/host/product-cli.mjs");
 
@@ -92,7 +93,7 @@ describe("r7 independent review regressions (pasted code verbatim, tag-only mani
         h2.close();
       }
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
 
     // 4. Exact 1:1 accounting between actual ScientistKernel.inspect(detail) reads and reply.fetches.
@@ -162,7 +163,7 @@ describe("r7 independent review regressions (pasted code verbatim, tag-only mani
         ScientistKernel.prototype.inspect = origInspect;
       }
     } finally {
-      rmSync(ws2, { recursive: true, force: true });
+      removeDirWithRetry(ws2);
     }
   });
 
@@ -277,7 +278,7 @@ describe("r7 independent review regressions (pasted code verbatim, tag-only mani
       );
       expect(chSeg).toContain("validity=supported_in_context");
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 
@@ -302,7 +303,7 @@ describe("r7 independent review regressions (pasted code verbatim, tag-only mani
       });
       expect(runCli(ws1, "learning.solve", { question: ask() })["answer"]).toBeNull();
     } finally {
-      rmSync(ws1, { recursive: true, force: true });
+      removeDirWithRetry(ws1);
     }
 
     // 2. Re-measuring under same conditions does NOT adjudicate an existing dispute.
@@ -326,7 +327,7 @@ describe("r7 independent review regressions (pasted code verbatim, tag-only mani
       });
       expect(runCli(ws2, "learning.solve", { question: ask() })["answer"]).toBeNull();
     } finally {
-      rmSync(ws2, { recursive: true, force: true });
+      removeDirWithRetry(ws2);
     }
 
     // 3. Separate same-condition test with both counts exposes contradiction.
@@ -344,7 +345,7 @@ describe("r7 independent review regressions (pasted code verbatim, tag-only mani
       });
       expect(runCli(ws3, "learning.solve", { question: ask() })["answer"]).toBeNull();
     } finally {
-      rmSync(ws3, { recursive: true, force: true });
+      removeDirWithRetry(ws3);
     }
 
     // 4. Same trial T7 preserves cross-sentence witness; different trials T7 vs T9 do not.
@@ -371,7 +372,7 @@ describe("r7 independent review regressions (pasted code verbatim, tag-only mani
       );
       expect(reportedExamples.join("\n")).toMatch(/2 cycles.*6 pulses/);
     } finally {
-      rmSync(ws4, { recursive: true, force: true });
+      removeDirWithRetry(ws4);
     }
 
     // 5. Bidirectional negated polarity ("not enabled" capture solves "is disabled"; "has not been enabled" abstains on enabled-only rule).
@@ -390,7 +391,7 @@ describe("r7 independent review regressions (pasted code verbatim, tag-only mani
       expect(runCli(ws5, "learning.solve", { question: ask("is enabled") })["answer"]).toBeNull();
       expect(runCli(ws5, "learning.solve", { question: ask("is disabled") })["answer"]).toBe(12);
     } finally {
-      rmSync(ws5, { recursive: true, force: true });
+      removeDirWithRetry(ws5);
     }
 
     const ws6 = mkdtempSync(join(tmpdir(), "ls-r7-l6-"));
@@ -403,7 +404,7 @@ describe("r7 independent review regressions (pasted code verbatim, tag-only mani
         runCli(ws6, "learning.solve", { question: ask("has not been enabled") })["answer"],
       ).toBeNull();
     } finally {
-      rmSync(ws6, { recursive: true, force: true });
+      removeDirWithRetry(ws6);
     }
   });
 
@@ -632,7 +633,7 @@ describe("r7 independent review regressions (pasted code verbatim, tag-only mani
       expect(sqliteOnly.status).toBe(200);
       expect(sqliteOnly.revision.source).toBe("notebook_sqlite");
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 });

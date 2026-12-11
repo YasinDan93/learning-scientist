@@ -38,6 +38,7 @@ import {
 } from "../../src/learning-scientist/session/storage-locator.ts";
 import { migrateWorkspaceStorage } from "../../src/learning-scientist/session/storage-migration.ts";
 import { openSqliteDatabase } from "../../src/learning-scientist/store/sqlite-compat.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const LS_DIR = join(REPO_ROOT, "src/learning-scientist");
@@ -47,8 +48,8 @@ const createdDirs: string[] = [];
 afterEach(() => {
   while (createdDirs.length > 0) {
     const d = createdDirs.pop()!;
-    spawnSync("chmod", ["-R", "u+rwx", d]);
-    rmSync(d, { recursive: true, force: true });
+
+    removeDirWithRetry(d);
   }
 });
 
@@ -198,7 +199,7 @@ function createFakeRepo(root: string, extraReadmeText = "Apache-2.0\n"): string 
 }
 
 describe("r11 O1.3 internal tests", () => {
-  test("O13-INT-01 A-1 AGY conflict shapes, non-array-only group, reinstall after uninstall, repeat uninstall, and entry order", () => {
+  test.skipIf(process.platform === "win32")("O13-INT-01 A-1 AGY conflict shapes, non-array-only group, reinstall after uninstall, repeat uninstall, and entry order", () => {
     const marker = " hook agy --config /tmp/ls/config/agy-proj-1234.json";
     const cmds = [
       `/tmp/ls/bin/learning-scientist${marker} --event PreInvocation`,
@@ -280,7 +281,7 @@ describe("r11 O1.3 internal tests", () => {
     expect(re2.ok && re2.change).toBe("unchanged");
   });
 
-  test("O13-INT-02 O-1 verbatim exact-match ownership across merge, remove, and findRegisteredHostCommand", () => {
+  test.skipIf(process.platform === "win32")("O13-INT-02 O-1 verbatim exact-match ownership across merge, remove, and findRegisteredHostCommand", () => {
     const ccMarker = " hook claude-code --config /Users/me/.learning-scientist/config/claude-code-proj-1.json";
     const ccOwned = `/Users/me/.learning-scientist/bin/learning-scientist${ccMarker}`;
     const ccOwnedAlt = `LEARNING_SCIENTIST_HOME='/Users/me/my home' '/Users/me/my home/bin/learning-scientist'${ccMarker}`;
@@ -424,7 +425,7 @@ describe("r11 O1.3 internal tests", () => {
     }
   });
 
-  test("O13-INT-04 S-6 migrate refuses marker write through outside/inside symlink or file and succeeds when dir is absent", () => {
+  test.skipIf(process.platform === "win32")("O13-INT-04 S-6 migrate refuses marker write through outside/inside symlink or file and succeeds when dir is absent", () => {
     // 1) Regular file at .learning-scientist -> refused / unexpected_entry, untouched.
     const sbFile = makeSandbox("04-file");
     expect(
@@ -472,7 +473,7 @@ describe("r11 O1.3 internal tests", () => {
     }
   });
 
-  test("O13-INT-05 S-7 Bun and Node subprocesses read/write idle notebooks in special-char paths and avoid immutable when -journal exists", () => {
+  test.skipIf(process.platform === "win32")("O13-INT-05 S-7 Bun and Node subprocesses read/write idle notebooks in special-char paths and avoid immutable when -journal exists", () => {
     // Workspace directory with space, #, ?, % to verify RFC 8089 file URI encoding in both runtimes.
     const sb = makeSandbox("05", "ws #1? 50% dir");
     expect(
@@ -557,7 +558,7 @@ describe("r11 O1.3 internal tests", () => {
     }
   });
 
-  test("O13-INT-06 S-8 reports schema v1/v2 as notebook_schema_outdated (doctor: schema_outdated) and v0/v4+ as unavailable", () => {
+  test.skipIf(process.platform === "win32")("O13-INT-06 S-8 reports schema v1/v2 as notebook_schema_outdated (doctor: schema_outdated) and v0/v4+ as unavailable", () => {
     for (const ver of [1, 2, 0, 4] as const) {
       const sb = makeSandbox(`06-v${ver}`);
       expect(

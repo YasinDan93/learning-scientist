@@ -1,6 +1,6 @@
 // Self-written tests for r11 Phase 1d (narrow) handoff gate #7 & boundary hardening.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +16,7 @@ import {
   type ExperienceCaution,
 } from "../../src/learning-scientist/session/experience-recall.ts";
 import { loadM2Sidecar } from "../../src/learning-scientist/session/sidecar.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const cleanupDirs: string[] = [];
 function makeWs(tag: string): string {
@@ -25,7 +26,7 @@ function makeWs(tag: string): string {
 }
 afterEach(() => {
   while (cleanupDirs.length > 0) {
-    rmSync(cleanupDirs.pop()!, { recursive: true, force: true });
+    removeDirWithRetry(cleanupDirs.pop()!);
   }
 });
 

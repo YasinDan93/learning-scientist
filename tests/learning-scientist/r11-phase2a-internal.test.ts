@@ -1,7 +1,7 @@
 // Phase 2a self-written tests covering handoff gate #7 and edge-case invariants.
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -28,6 +28,7 @@ import {
 } from "../../src/learning-scientist/session/phase1c-ledger.ts";
 import { m2SidecarPath } from "../../src/learning-scientist/session/sidecar.ts";
 import { SqliteScientistRepository } from "../../src/learning-scientist/store/sqlite-repository.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const CLI = join(ROOT, "src/learning-scientist/host/product-cli.mjs");
@@ -40,7 +41,7 @@ function ws(tag: string): string {
   return d;
 }
 afterEach(() => {
-  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+  while (dirs.length) removeDirWithRetry(dirs.pop()!);
 });
 
 function cli(w: string, kind: string, input: Record<string, unknown>): any {

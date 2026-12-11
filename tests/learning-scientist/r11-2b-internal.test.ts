@@ -2,7 +2,7 @@
 // Never touches real ~/.learning-scientist; all workspaces live in temp dirs.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -27,11 +27,12 @@ import { createTrustedHostCapabilities } from "../../src/learning-scientist/host
 import { createLearningMcpServer } from "../../src/learning-scientist/mcp/server.ts";
 import { CROSS_SCRIPT_REASON, listReviewNeededLines } from "../../src/learning-scientist/session/cross-script-review.ts";
 import { loadM2Sidecar } from "../../src/learning-scientist/session/sidecar.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const cleanupDirs: string[] = [];
 afterEach(() => {
   while (cleanupDirs.length > 0) {
-    rmSync(cleanupDirs.pop()!, { recursive: true, force: true });
+    removeDirWithRetry(cleanupDirs.pop()!);
   }
 });
 

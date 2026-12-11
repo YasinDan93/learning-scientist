@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -11,6 +11,7 @@ import {
   dispatchManagementWebRequest,
   getManagementStoragePath,
 } from "../../src/learning-scientist/management/web-server.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const PRODUCT_CLI = resolve(import.meta.dir, "../../src/learning-scientist/host/product-cli.mjs");
 
@@ -74,7 +75,7 @@ describe("r4 independent review regressions (evidence conflicts, post-recurrence
       expect(resolved["answer"]).toBe(20);
       expect(resolved["fetches"]).toEqual([]);
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 
@@ -164,7 +165,7 @@ describe("r4 independent review regressions (evidence conflicts, post-recurrence
       probe("post-1", "transfer", "new-1");
       expect(probe("post-2", "refuse-shortcut", "new-2")["exposure"]).toBe("index-only");
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 
@@ -245,7 +246,7 @@ describe("r4 independent review regressions (evidence conflicts, post-recurrence
         })["answer"],
       ).toBeNull();
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 

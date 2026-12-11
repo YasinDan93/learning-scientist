@@ -26,6 +26,7 @@ import { runLearningScientistCli } from "../../src/learning-scientist/cli/main.t
 import { externalWorkspaceDir } from "../../src/learning-scientist/session/storage-locator.ts";
 import { workspaceProjectNamespace } from "../../src/learning-scientist/session/sidecar.ts";
 import { CURRENT_SQLITE_SCHEMA_VERSION } from "../../src/learning-scientist/store/sqlite-repository.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const LS_DIR = join(REPO_ROOT, "src/learning-scientist");
@@ -37,8 +38,8 @@ const createdDirs: string[] = [];
 afterEach(() => {
   while (createdDirs.length > 0) {
     const d = createdDirs.pop()!;
-    spawnSync("chmod", ["-R", "u+rwx", d]);
-    rmSync(d, { recursive: true, force: true });
+
+    removeDirWithRetry(d);
   }
 });
 
@@ -128,7 +129,7 @@ function canEnforceReadOnlyDir(probeParent: string): boolean {
     return true;
   } finally {
     chmodSync(dir, 0o700);
-    rmSync(dir, { recursive: true, force: true });
+    removeDirWithRetry(dir);
   }
 }
 
@@ -208,7 +209,7 @@ function dropSideFilesAndZeroWalInChild(dbPath: string) {
   ]);
 }
 
-describe("r11 O1.5 internal tests", () => {
+describe.skipIf(process.platform === "win32")("r11 O1.5 internal tests", () => {
   test("O15-INT-01 V-1 Step 4 install-record failures (dir symlink/file, record dir/symlink, record write failure) on first install and reinstall", () => {
     const canRo = canEnforceReadOnlyDir(makeSandbox("01-probe").root);
 

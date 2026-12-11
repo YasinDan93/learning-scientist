@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { openWorkspaceKernel } from "../../src/learning-scientist/host/learning-session.ts";
@@ -9,6 +9,7 @@ import {
   getManagementStoragePath,
 } from "../../src/learning-scientist/management/web-server.ts";
 import { SqliteScientistRepository } from "../../src/learning-scientist/store/sqlite-repository.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const PRODUCT_CLI = resolve("src/learning-scientist/host/product-cli.mjs");
 
@@ -139,7 +140,7 @@ describe("r3 independent review closure: order-swapped modes, unknown condition 
         repo.close();
       }
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 
@@ -243,7 +244,7 @@ describe("r3 independent review closure: order-swapped modes, unknown condition 
       ).toBe(404);
       expect(runCli(ws, "learning.solve", { question: "How many pulses are in 3 cycles on this rig?" })["answer"]).toBeNull();
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 
@@ -306,7 +307,7 @@ describe("r3 independent review closure: order-swapped modes, unknown condition 
       const afterWithdraw = runCli(ws, "host", { latest: "Draft calibration report." });
       expect((afterWithdraw["sent"] as string[]).some((s) => s.includes(statement))).toBe(false);
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 });

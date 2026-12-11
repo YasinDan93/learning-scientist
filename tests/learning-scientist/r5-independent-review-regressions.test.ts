@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runReopeningPairedComparison } from "../../src/learning-scientist/evaluation/paired-runner.ts";
@@ -9,6 +9,7 @@ import {
   dispatchManagementWebRequest,
   getManagementStoragePath,
 } from "../../src/learning-scientist/management/web-server.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const PRODUCT_CLI = resolve(import.meta.dir, "../../src/learning-scientist/host/product-cli.mjs");
 
@@ -102,7 +103,7 @@ describe("r5 independent review regressions (packet manifest alignment, strict c
         handle.close();
       }
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 
@@ -229,7 +230,7 @@ describe("r5 independent review regressions (packet manifest alignment, strict c
         })["exposure"],
       ).toBe("index-only");
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 
@@ -286,7 +287,7 @@ describe("r5 independent review regressions (packet manifest alignment, strict c
           })["answer"],
         ).toBeNull();
       } finally {
-        rmSync(wsBad, { recursive: true, force: true });
+        removeDirWithRetry(wsBad);
       }
 
       // 3-run conflict: bench-a (3), bench-b (4), bench-c (3) stays disputed until explicit reconciliation!
@@ -317,7 +318,7 @@ describe("r5 independent review regressions (packet manifest alignment, strict c
         })["answer"],
       ).toBeNull();
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 
@@ -394,7 +395,7 @@ describe("r5 independent review regressions (packet manifest alignment, strict c
       const okRevert = post({ kind: "revert", target: first.obs["revisionId"], newRevision: "free-r2" });
       expect(okRevert.status).toBe(200);
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 

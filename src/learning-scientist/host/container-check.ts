@@ -228,11 +228,24 @@ export function executeRunContainerCheck(
     wsReal = realpathSync(resolve(binding.workspace));
     if (!statSync(wsReal).isDirectory()) return failRun("workspace_not_mountable");
   } catch { return failRun("workspace_not_mountable"); }
-  const homeEnv = process.env["HOME"];
-  const homeReal = canonicalizePath(typeof homeEnv === "string" && homeEnv.length > 0 ? homeEnv : homedir());
+  const homeCandidates: string[] = [];
+  for (const envName of ["HOME", "USERPROFILE"] as const) {
+    const val = process.env[envName];
+    if (typeof val === "string" && val.length > 0) homeCandidates.push(val);
+  }
+  try {
+    const detectedHome = homedir();
+    if (typeof detectedHome === "string" && detectedHome.length > 0) homeCandidates.push(detectedHome);
+  } catch {
+    // homedir() may fail if user profile env vars are absent
+  }
+  const homeInsideWorkspace = homeCandidates.some((candidate) => {
+    const candidateReal = canonicalizePath(candidate);
+    return candidateReal !== null && isEqualOrWithin(candidateReal, wsReal);
+  });
   if (
     dirname(wsReal) === wsReal || wsReal.includes(",") || hasControlChar(wsReal) ||
-    (homeReal !== null && isEqualOrWithin(homeReal, wsReal))
+    homeInsideWorkspace
   ) {
     return failRun("workspace_not_mountable");
   }

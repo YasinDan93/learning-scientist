@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.1.2 - 2026-12-11
+
+### Added
+
+- Add a three-platform GitHub Actions CI workflow (`.github/workflows/ci.yml` for Ubuntu, macOS, and Windows, with actions pinned to full commit SHAs), a cross-platform SQLite handle-release test (`tests/learning-scientist/r11-handle-release.test.ts`), and [TESTS.md](TESTS.md) documenting how to run the test suite and interpret test IDs.
+
+### Fixed
+
+- Prevent interrupted or overlapping writes from wedging a notebook with `settle_conflict:non_contiguous_prefix` (an issue present since `0.1.0`): single-writer commits (`proposals`, user decisions, verified entries, and artifact-bound facts) now align their own uncommitted event to the stream head inside the commit transaction while preserving all other pending events and all grant/supersession/tombstone checks; notebooks already stuck under `0.1.0`/`0.1.1` recover automatically on the next write.
+- Ignore entries that disappear (`ENOENT`, such as SQLite removing `-wal`/`-shm` when another process closes) during notebook directory symlink checks so concurrent access no longer reports spurious storage-unavailable errors; real symlinks and other filesystem errors remain refused.
+- Bound live native `bun:sqlite` statements per connection and finalize them before `close()` so database files are released immediately when a notebook closes without retaining unbounded statements on long-lived connections; during `learning-scientist migrate`, intersect pre-migration and current file permissions before stripping write bits so legacy files are never left wider than their permissions before or during migration.
+- Check `HOME`, `USERPROFILE`, and `os.homedir()` in container-check home-directory mount protection so a workspace containing any of them is refused with `workspace_not_mountable` (sibling directories that only share a name prefix remain allowed).
+- Add a `hint` field to every `no_authorized_notebook` MCP tool response (`ls_recall`, `ls_status`, `ls_inspect`, `ls_propose`, and `ls_run_check`, including the second authorization check in `ls_run_check`) giving the full interactive `learning-scientist remember --workspace <path> --principal <principal> --key <key> --summary <text> --apply` command template without filling in local paths or principal names; all other statuses omit `hint`, and `ls_recall` keeps an empty `content[0].text` with no `context` field.
+- Explain relative `--config` paths explicitly on `stderr` in `learning-scientist mcp` (`--config path must be an absolute path`) without writing anything to `stdout`.
+- Improve cross-platform test portability with `file://` URLs for Node dynamic `import()`, normalized path separators, Windows-aware read-only directory checks, exact `MIGRATED.json` casing, bounded directory-removal retries, narrower platform guards, and 30 s timeouts on slow multi-round tests.
+
+### Known issues
+
+- On Windows, legacy files left inside `<workspace>/.learning-scientist/` after `learning-scientist migrate` keep the read-only attribute; removing them manually may require forced deletion.
+
 ## 0.1.1 - 2026-12-10
 
 ### Fixed

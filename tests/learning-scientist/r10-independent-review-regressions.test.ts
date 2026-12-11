@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -17,6 +17,7 @@ import {
 } from "../../src/learning-scientist/management/web-server.ts";
 import { openSqliteDatabase } from "../../src/learning-scientist/store/sqlite-compat.ts";
 import { SqliteScientistRepository } from "../../src/learning-scientist/store/sqlite-repository.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const PRODUCT_CLI = resolve(import.meta.dir, "../../src/learning-scientist/host/product-cli.mjs");
 
@@ -59,7 +60,7 @@ describe("r10 independent review regressions (named-trial receipt-order invarian
       );
       expect(witnesses).toEqual([]);
     } finally {
-      rmSync(ws1, { recursive: true, force: true });
+      removeDirWithRetry(ws1);
     }
 
     // 2. Contradiction on THIS spindle in same sentence as ANOTHER spindle still blocks answer (null).
@@ -77,7 +78,7 @@ describe("r10 independent review regressions (named-trial receipt-order invarian
       });
       expect(runCli(ws2, "learning.solve", { question })["answer"]).toBeNull();
     } finally {
-      rmSync(ws2, { recursive: true, force: true });
+      removeDirWithRetry(ws2);
     }
 
     // 3. Temporal abort report ("Trial T7 was aborted after trial T8 completed") spares T8!
@@ -95,7 +96,7 @@ describe("r10 independent review regressions (named-trial receipt-order invarian
       });
       expect(runCli(ws3, "learning.solve", { question })["answer"]).toBeNull();
     } finally {
-      rmSync(ws3, { recursive: true, force: true });
+      removeDirWithRetry(ws3);
     }
 
     // 4. Unresolved pulse readings stay disputed when only a separate thermal calibration was reconciled.
@@ -115,7 +116,7 @@ describe("r10 independent review regressions (named-trial receipt-order invarian
       });
       expect(runCli(ws4, "learning.solve", { question })["answer"]).toBeNull();
     } finally {
-      rmSync(ws4, { recursive: true, force: true });
+      removeDirWithRetry(ws4);
     }
   });
 
@@ -235,7 +236,7 @@ describe("r10 independent review regressions (named-trial receipt-order invarian
         "validity=supported_in_context",
       );
     } finally {
-      rmSync(wsOk, { recursive: true, force: true });
+      removeDirWithRetry(wsOk);
     }
 
     // 2. Reversed WRONG named trials -> disputed AND prevents mastery retirement even after 2 valid exercises!
@@ -346,7 +347,7 @@ describe("r10 independent review regressions (named-trial receipt-order invarian
         expect(hdr).toContain("validity=disputed");
       }
     } finally {
-      rmSync(wsWrong, { recursive: true, force: true });
+      removeDirWithRetry(wsWrong);
     }
 
     // 3. Coordinated-subject pending ("The pulse measurement and a separate endurance test are both pending."):
@@ -481,7 +482,7 @@ describe("r10 independent review regressions (named-trial receipt-order invarian
       expect(chHdr).toBeDefined();
       expect(chHdr!).not.toContain("validity=supported_in_context");
     } finally {
-      rmSync(wsPend, { recursive: true, force: true });
+      removeDirWithRetry(wsPend);
     }
   });
 
@@ -662,7 +663,7 @@ describe("r10 independent review regressions (named-trial receipt-order invarian
       expect(goodRestore.ok).toBe(true);
       expect(web("GET", "/api/inspect?id=drawer-v2").status).toBe(200);
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 

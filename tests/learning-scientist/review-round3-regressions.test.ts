@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SimulatedHostAdapter } from "../../src/learning-scientist/host/adapter-seam.ts";
@@ -16,8 +16,7 @@ import {
   syncCanonicalSha256,
   type PendingEventRecord,
 } from "../../src/learning-scientist/store/types.ts";
-import {
-  countCanaryOccurrencesOnDisk,
+import { countCanaryOccurrencesOnDisk,
   createMemoryFixture,
   createTempSqliteFixture,
   initGitStream,
@@ -26,8 +25,7 @@ import {
   makeLifecycle,
   makeRevision,
   seedPublishedNote,
-  type TempSqliteFixture,
-} from "./helpers.ts";
+  type TempSqliteFixture, removeDirWithRetry } from "./helpers.ts";
 
 describe("Codex 1B-1 Round-3 review: all 8 P1s & 4 P2s regression coverage", () => {
   const fixtures: TempSqliteFixture[] = [];
@@ -35,7 +33,7 @@ describe("Codex 1B-1 Round-3 review: all 8 P1s & 4 P2s regression coverage", () 
 
   afterEach(() => {
     while (fixtures.length > 0) fixtures.pop()!.cleanup();
-    while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    while (tempDirs.length > 0) removeDirWithRetry(tempDirs.pop()!);
   });
 
   test("P1-R3-2: dual-connection SQLite backpressure at seq 9->10 leaves ZERO sequence hole; Conn 2 claims seq 10 and settles contiguously", () => {

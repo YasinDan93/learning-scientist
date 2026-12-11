@@ -11,12 +11,12 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   agyStateFileName,
   loadAgyConversationState,
@@ -54,6 +54,7 @@ import {
 import { withLearningStorage } from "../../src/learning-scientist/session/storage-locator.ts";
 import { openWorkspaceKernel } from "../../src/learning-scientist/session/workspace-store.ts";
 import { SqliteScientistRepository } from "../../src/learning-scientist/store/sqlite-repository.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const AGY_DIR = join(ROOT, "src/learning-scientist/host/agy");
@@ -79,7 +80,7 @@ afterEach(() => {
     }
   }
   while (cleanupDirs.length > 0) {
-    rmSync(cleanupDirs.pop()!, { recursive: true, force: true });
+    removeDirWithRetry(cleanupDirs.pop()!);
   }
 });
 
@@ -560,35 +561,40 @@ describe("r11 H2 internal tests", () => {
     writeTranscriptRows(env, convId, []);
 
     // Case 1: Fresh conversation with read-only stateDir -> suppresses first injection.
-    chmodSync(env.state, 0o500);
-    chmodRestore.push(env.state);
-    const first = runHook(env, "PreInvocation", prePayload(env, convId));
-    expect(first.stdout).toBe("{}");
-    expect(first.reason).toBe("state_write_failed");
-    expect(first.deliveryId).toBe(null);
-    expect(readdirSync(env.state)).toEqual([]);
+    if (process.platform !== "win32") {
+      chmodSync(env.state, 0o500);
+      chmodRestore.push(env.state);
+      const first = runHook(env, "PreInvocation", prePayload(env, convId));
+      expect(first.stdout).toBe("{}");
+      expect(first.reason).toBe("state_write_failed");
+      expect(first.deliveryId).toBe(null);
+      expect(readdirSync(env.state)).toEqual([]);
+      chmodSync(env.state, 0o700);
+    }
 
-    // Restore write permission, inject normally, then revoke grant + make stateDir read-only -> suppresses supersede notice too.
-    chmodSync(env.state, 0o700);
+    // Inject normally, then revoke grant + make stateDir read-only -> suppresses supersede notice too.
     const injectedRes = runHook(env, "PreInvocation", prePayload(env, convId));
     expect(injectedRes.reason).toBe("injected");
     const expectedFiles = [agyStateFileName(convId)];
     expect(readdirSync(env.state)).toEqual(expectedFiles);
 
-    revokeGrant(env);
-    chmodSync(env.state, 0o500);
-    const supFail = runHook(
-      env,
-      "PreInvocation",
-      prePayload(env, convId, { initialNumSteps: 10 }),
-    );
-    expect(supFail.stdout).toBe("{}");
-    expect(supFail.reason).toBe("state_write_failed");
-    expect(supFail.deliveryId).toBe(null);
-    expect(readdirSync(env.state)).toEqual(expectedFiles);
+    if (process.platform !== "win32") {
+      revokeGrant(env);
+      chmodSync(env.state, 0o500);
+      chmodRestore.push(env.state);
+      const supFail = runHook(
+        env,
+        "PreInvocation",
+        prePayload(env, convId, { initialNumSteps: 10 }),
+      );
+      expect(supFail.stdout).toBe("{}");
+      expect(supFail.reason).toBe("state_write_failed");
+      expect(supFail.deliveryId).toBe(null);
+      expect(readdirSync(env.state)).toEqual(expectedFiles);
+      chmodSync(env.state, 0o700);
+    }
 
     // Direct saveAgyConversationState failure when target path is a directory leaves zero temp files.
-    chmodSync(env.state, 0o700);
     const convDirTarget = "conv-dir-target";
     const badTarget = join(env.state, agyStateFileName(convDirTarget));
     mkdirSync(badTarget);
@@ -760,7 +766,7 @@ describe("r11 H2 internal tests", () => {
           "--experimental-strip-types",
           "--no-warnings",
           "-e",
-          `import(${JSON.stringify(fullPath)}).then(()=>process.exit(0),()=>process.exit(3))`,
+          `import(${JSON.stringify(pathToFileURL(fullPath).href)}).then(()=>process.exit(0),()=>process.exit(3))`,
         ],
         { encoding: "utf8", env: { ...process.env, LEARNING_SCIENTIST_HOME: tmpdir() } },
       );

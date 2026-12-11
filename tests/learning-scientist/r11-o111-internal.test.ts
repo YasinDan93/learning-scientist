@@ -3,7 +3,7 @@
 // R-4, and R-5 (including disputed confirmed entries, erased confirmed entries, multi-proposal
 // rejection, cross-stream fallback, and read-only recovery without DB mutation).
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryScientistRepository } from "../../src/learning-scientist/store/memory-repository.ts";
@@ -18,6 +18,7 @@ import {
   type RecallLifecycleRecord,
   type WorkspaceCoordinates,
 } from "../../src/learning-scientist/store/types.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const NOW = Date.UTC(2026, 11, 10, 14, 0, 0);
 const NS = "proj-o111-parity";
@@ -27,7 +28,7 @@ const PRINCIPAL = "owner";
 const tempDirs: string[] = [];
 afterEach(() => {
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    removeDirWithRetry(tempDirs.pop()!);
   }
 });
 

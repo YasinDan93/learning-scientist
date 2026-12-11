@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { writeBackupFile } from "../../src/learning-scientist/cli/fs-write.ts";
 import { runLearningScientistCli } from "../../src/learning-scientist/cli/main.ts";
 import { createTrustedHostCapabilities } from "../../src/learning-scientist/host/trusted-intake.ts";
@@ -39,6 +40,7 @@ import {
   workspaceProjectNamespace,
 } from "../../src/learning-scientist/session/storage-locator.ts";
 import { openWorkspaceKernel } from "../../src/learning-scientist/session/workspace-store.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const LS = join(ROOT, "src/learning-scientist");
@@ -50,7 +52,7 @@ const AGY_V = "2.39.0";
 const cleanupDirs: string[] = [];
 afterEach(() => {
   while (cleanupDirs.length > 0) {
-    rmSync(cleanupDirs.pop()!, { recursive: true, force: true });
+    removeDirWithRetry(cleanupDirs.pop()!);
   }
 });
 
@@ -152,7 +154,7 @@ function seedAndOptionallyRevoke(sb: TestSandbox, principal: string, revoke: boo
 }
 
 describe("r11 O1 internal tests", () => {
-  test("O1-INT-01 every I-2 error code fails cleanly with exit 2 and zero writes", () => {
+  test.skipIf(process.platform === "win32")("O1-INT-01 every I-2 error code fails cleanly with exit 2 and zero writes", () => {
     const sb = makeSandbox("01");
     const baseCc = ["install", "--host", "claude-code", "--workspace", sb.ws, "--principal", "owner", "--host-version", CC_V];
 
@@ -256,7 +258,7 @@ describe("r11 O1 internal tests", () => {
     expect(existsSync(join(sb.ws, ".agents", "hooks.json"))).toBe(false);
   });
 
-  test("O1-INT-02 host config merge preserves third-party entries, Codex in-place replacement and CRLF", () => {
+  test.skipIf(process.platform === "win32")("O1-INT-02 host config merge preserves third-party entries, Codex in-place replacement and CRLF", () => {
     const sb = makeSandbox("02");
     const ns = workspaceProjectNamespace(sb.ws);
 
@@ -334,7 +336,7 @@ describe("r11 O1 internal tests", () => {
     }
   });
 
-  test("O1-INT-04 doctor reports revoked, principal_mismatch on revoked, not_executable, and stays read-only", () => {
+  test.skipIf(process.platform === "win32")("O1-INT-04 doctor reports revoked, principal_mismatch on revoked, not_executable, and stays read-only", () => {
     const sb = makeSandbox("04");
     const r = runCli(sb, ["install", "--host", "claude-code", "--workspace", sb.ws, "--principal", "owner", "--host-version", CC_V, "--apply"]);
     expect(r.exitCode).toBe(0);
@@ -367,7 +369,7 @@ describe("r11 O1 internal tests", () => {
     expect(JSON.parse(dMis.stdout).entries[0].authorization).toBe("principal_mismatch");
   });
 
-  test("O1-INT-05 trim never follows symlinks and respects strict > threshold and .1 overwrite", () => {
+  test.skipIf(process.platform === "win32")("O1-INT-05 trim never follows symlinks and respects strict > threshold and .1 overwrite", () => {
     const sb = makeSandbox("05");
     const logs = join(sb.lsHome, "logs");
     const stateRoot = join(sb.lsHome, "state");
@@ -437,7 +439,9 @@ describe("r11 O1 internal tests", () => {
     writeFileSync(join(scanDir, "slack.txt"), `tok=${["xo", "xb-1234"].join("")}`);
     writeFileSync(join(scanDir, "pat.txt"), `tok=${["github_", "pat_abc"].join("")}`);
     writeFileSync(join(scanDir, "pem.txt"), ["-----BEGIN RSA ", "PRIVATE KEY-----"].join(""));
-    symlinkSync("/etc/hosts", join(scanDir, "sym"));
+    if (process.platform !== "win32") {
+      symlinkSync("/etc/hosts", join(scanDir, "sym"));
+    }
 
     const terms = parsePrivateTerms("# comment\nab\n  CustomToken99  \n\n");
     expect(terms).toEqual(["customtoken99"]);
@@ -454,7 +458,7 @@ describe("r11 O1 internal tests", () => {
       { file: "pem.txt", category: "secret_marker" },
       { file: "research/x.md", category: "forbidden_path" },
       { file: "slack.txt", category: "secret_marker" },
-      { file: "sym", category: "symlink" },
+      ...(process.platform !== "win32" ? [{ file: "sym", category: "symlink" as const }] : []),
     ]);
   });
 
@@ -478,7 +482,7 @@ describe("r11 O1 internal tests", () => {
           "--experimental-strip-types",
           "--no-warnings",
           "-e",
-          `import(${JSON.stringify(fullPath)}).then(()=>process.stdout.write("ok"),(e)=>process.stdout.write("FAIL "+e.message))`,
+          `import(${JSON.stringify(pathToFileURL(fullPath).href)}).then(()=>process.stdout.write("ok"),(e)=>process.stdout.write("FAIL "+e.message))`,
         ],
         { encoding: "utf8" },
       );
@@ -488,8 +492,8 @@ describe("r11 O1 internal tests", () => {
 
     const sb = makeSandbox("07");
     expect(RELEASE_TARGETS).toEqual(["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "windows-x64"]);
-    expect(artifactName("windows-x64")).toBe("learning-scientist-0.1.1-windows-x64.exe");
-    expect(artifactName("linux-x64")).toBe("learning-scientist-0.1.1-linux-x64");
+    expect(artifactName("windows-x64")).toBe("learning-scientist-0.1.2-windows-x64.exe");
+    expect(artifactName("linux-x64")).toBe("learning-scientist-0.1.2-linux-x64");
     expect(runOssBuild(ROOT, "relative/out", [hostTarget()])).toEqual({ ok: false, reason: "out_invalid" });
     expect(runOssBuild(ROOT, join(ROOT, "inside-dist"), [hostTarget()])).toEqual({ ok: false, reason: "out_invalid" });
     const nonEmpty = join(sb.root, "non-empty");

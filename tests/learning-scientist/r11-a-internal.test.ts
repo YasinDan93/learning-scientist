@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -11,6 +11,7 @@ import { MCP_TOOLS } from "../../src/learning-scientist/mcp/tools.ts";
 import type { ContainerProcessExecutor, ContainerProcessResult } from "../../src/learning-scientist/sandbox/container-runner.ts";
 import { loadM2Sidecar, mutateM2SidecarLocked } from "../../src/learning-scientist/session/sidecar.ts";
 import { externalWorkspaceDir, withLearningStorage } from "../../src/learning-scientist/session/storage-locator.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const IMG = `example/check@sha256:${"b2".repeat(32)}`;
@@ -19,7 +20,7 @@ const OK: ContainerProcessResult = { status: 0, stdout: "", stderr: "", timedOut
 
 const dirs: string[] = [];
 afterEach(() => {
-  while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  while (dirs.length > 0) removeDirWithRetry(dirs.pop()!);
 });
 
 interface TestEnv {

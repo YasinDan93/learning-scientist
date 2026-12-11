@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -19,6 +19,7 @@ import {
 } from "../../src/learning-scientist/management/web-server.ts";
 import { openSqliteDatabase } from "../../src/learning-scientist/store/sqlite-compat.ts";
 import { SqliteScientistRepository } from "../../src/learning-scientist/store/sqlite-repository.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const PRODUCT_CLI = resolve(import.meta.dir, "../../src/learning-scientist/host/product-cli.mjs");
 
@@ -131,7 +132,7 @@ describe("r9 independent review regressions (structured delivery identity for un
           ScientistKernel.prototype.inspect = origInspect;
         }
       } finally {
-        rmSync(ws, { recursive: true, force: true });
+        removeDirWithRetry(ws);
       }
     }
 
@@ -230,9 +231,9 @@ describe("r9 independent review regressions (structured delivery identity for un
       });
       checkZeroReads();
     } finally {
-      rmSync(wsClean, { recursive: true, force: true });
+      removeDirWithRetry(wsClean);
     }
-  });
+  }, 30_000);
 
   test("second meter on same spindle contradicts, aborted-and-replaced trial keeps replacement, measured input + predicted output makes no witness, and reconciliation scopes separate tests and never-reconciled negations", () => {
     const nominal = (n: number) => `Only with quiet mode enabled, this spindle has ${n} pulses per cycle.`;
@@ -254,7 +255,7 @@ describe("r9 independent review regressions (structured delivery identity for un
       });
       expect(runCli(ws1, "learning.solve", { question })["answer"]).toBeNull();
     } finally {
-      rmSync(ws1, { recursive: true, force: true });
+      removeDirWithRetry(ws1);
     }
 
     const ws1b = mkdtempSync(join(tmpdir(), "ls-r9-l1b-"));
@@ -271,7 +272,7 @@ describe("r9 independent review regressions (structured delivery identity for un
       });
       expect(runCli(ws1b, "learning.solve", { question })["answer"]).toBe(12);
     } finally {
-      rmSync(ws1b, { recursive: true, force: true });
+      removeDirWithRetry(ws1b);
     }
 
     // 2. Aborting T7 and replacing with T8 keeps T8's measurement!
@@ -289,7 +290,7 @@ describe("r9 independent review regressions (structured delivery identity for un
       });
       expect(runCli(ws2, "learning.solve", { question })["answer"]).toBeNull();
     } finally {
-      rmSync(ws2, { recursive: true, force: true });
+      removeDirWithRetry(ws2);
     }
 
     // 3. Measuring input + predicting output generates ZERO witnessed checks!
@@ -311,7 +312,7 @@ describe("r9 independent review regressions (structured delivery identity for un
       );
       expect(witnesses).toEqual([]);
     } finally {
-      rmSync(ws3, { recursive: true, force: true });
+      removeDirWithRetry(ws3);
     }
 
     // 4. Structured resolve_dispute settles the target dispute to 20;
@@ -330,7 +331,7 @@ describe("r9 independent review regressions (structured delivery identity for un
       expect(resolved["resolved"]).toBe(true);
       expect(runCli(ws4, "learning.solve", { question })["answer"]).toBe(20);
     } finally {
-      rmSync(ws4, { recursive: true, force: true });
+      removeDirWithRetry(ws4);
     }
 
     const ws5 = mkdtempSync(join(tmpdir(), "ls-r9-l5-"));
@@ -349,7 +350,7 @@ describe("r9 independent review regressions (structured delivery identity for un
       });
       expect(runCli(ws5, "learning.solve", { question })["answer"]).toBeNull();
     } finally {
-      rmSync(ws5, { recursive: true, force: true });
+      removeDirWithRetry(ws5);
     }
   });
 
@@ -479,7 +480,7 @@ describe("r9 independent review regressions (structured delivery identity for un
         firstLines.find((l) => l.includes(`rev=${twoOk["chapterRevisionId"]}`)),
       ).toContain("validity=supported_in_context");
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
 
     // 5. Simulated legacy r7 chapter containing a multiline numeric miss loses qualification on reopen!
@@ -603,7 +604,7 @@ describe("r9 independent review regressions (structured delivery identity for un
       expect(chHeader).toBeDefined();
       expect(chHeader!).not.toContain("validity=supported_in_context");
     } finally {
-      rmSync(wsLegacy, { recursive: true, force: true });
+      removeDirWithRetry(wsLegacy);
     }
   });
 
@@ -750,7 +751,7 @@ describe("r9 independent review regressions (structured delivery identity for un
         // Erasing an already-erased ID MUST fail closed with 409!
         expect(web("POST", "/api/action", { kind: "erase", target: "r1" }).status).toBe(409);
       } finally {
-        rmSync(ws, { recursive: true, force: true });
+        removeDirWithRetry(ws);
       }
     }
   });

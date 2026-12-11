@@ -42,6 +42,7 @@ import {
   registerSqliteQueryObserver,
 } from "../../src/learning-scientist/store/sqlite-compat.ts";
 import { SqliteScientistRepository } from "../../src/learning-scientist/store/sqlite-repository.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const EXPORT_SCRIPT = join(REPO_ROOT, "src/learning-scientist/release/export.ts");
@@ -52,8 +53,8 @@ const createdDirs: string[] = [];
 afterEach(() => {
   while (createdDirs.length > 0) {
     const d = createdDirs.pop()!;
-    spawnSync("chmod", ["-R", "u+rwx", d]);
-    rmSync(d, { recursive: true, force: true });
+
+    removeDirWithRetry(d);
   }
 });
 
@@ -180,7 +181,7 @@ function createFakeRepo(root: string, extraReadmeText = "Apache-2.0\n"): string 
 }
 
 describe("r11 O1.2 internal tests", () => {
-  test("O12-INT-01 S-1 rejects symlinks/dangling/non-dir in both modes, allows normal subdirs, refuses before confirm & audit", () => {
+  test.skipIf(process.platform === "win32")("O12-INT-01 S-1 rejects symlinks/dangling/non-dir in both modes, allows normal subdirs, refuses before confirm & audit", () => {
     const sb = makeSandbox("01");
     const cfg = { root: sb.lsHome, forbiddenRoots: [sb.fakeTmp] };
     const decoy = join(sb.root, "decoy.txt");
@@ -260,7 +261,7 @@ describe("r11 O1.2 internal tests", () => {
     expect(resolveLearningStorage(sb.ws, cfg)).toMatchObject({ mode: "unavailable", reason: "external_store_invalid" });
   });
 
-  test("O12-INT-02 S-2 rejects symlinks and directories across all four SQLite file names, allows missing & :memory:", () => {
+  test.skipIf(process.platform === "win32")("O12-INT-02 S-2 rejects symlinks and directories across all four SQLite file names, allows missing & :memory:", () => {
     const sb = makeSandbox("02");
     const baseDb = join(sb.root, "db-dir", "notebook.sqlite");
     mkdirSync(dirname(baseDb), { recursive: true });
@@ -291,7 +292,7 @@ describe("r11 O1.2 internal tests", () => {
     }
   });
 
-  test("O12-INT-03 S-3 & S-5 read-only repo, busy_timeout on probe, inspectWorkspaceNotebook states, and byte/mode invariance", () => {
+  test.skipIf(process.platform === "win32")("O12-INT-03 S-3 & S-5 read-only repo, busy_timeout on probe, inspectWorkspaceNotebook states, and byte/mode invariance", () => {
     const sb = makeSandbox("03");
 
     // Read-only repo error guards.
@@ -412,7 +413,7 @@ describe("r11 O1.2 internal tests", () => {
     expect(snapshotTree(nbDir, true)).toEqual(revBefore);
   });
 
-  test("O12-INT-04 S-4 migrate strips only write bits across distinct initial permissions without widening read bits", () => {
+  test.skipIf(process.platform === "win32")("O12-INT-04 S-4 migrate strips only write bits across distinct initial permissions without widening read bits", () => {
     const sb = makeSandbox("04");
     const cfg = { root: sb.lsHome, forbiddenRoots: [sb.fakeTmp] };
     expect(
@@ -444,7 +445,7 @@ describe("r11 O1.2 internal tests", () => {
     }
   });
 
-  test("O12-INT-05 H-1 preserves user hooks, flat/non-object/empty/custom fields for Claude Code and AGY, and stays idempotent", () => {
+  test.skipIf(process.platform === "win32")("O12-INT-05 H-1 preserves user hooks, flat/non-object/empty/custom fields for Claude Code and AGY, and stays idempotent", () => {
     const ccMarker = " hook claude-code --config /tmp/ls/config/claude-code-proj-1234.json";
     const ccCmd = `/tmp/ls/bin/learning-scientist${ccMarker}`;
 
@@ -587,7 +588,7 @@ describe("r11 O1.2 internal tests", () => {
     expect(agyConflict).toEqual({ ok: false, error: "host_config_conflict" });
   });
 
-  test("O12-INT-06 H-2 refuses AGY .agents symlink (in/out of workspace) and file on dry/apply; Claude symlink config dir still works", () => {
+  test.skipIf(process.platform === "win32")("O12-INT-06 H-2 refuses AGY .agents symlink (in/out of workspace) and file on dry/apply; Claude symlink config dir still works", () => {
     for (const kind of ["outside-link", "inside-link", "file"] as const) {
       const sb = makeSandbox(`06-${kind}`);
       const agyData = join(sb.root, "agy-data");

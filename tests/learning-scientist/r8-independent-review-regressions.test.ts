@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -17,6 +17,7 @@ import {
   getManagementStoragePath,
 } from "../../src/learning-scientist/management/web-server.ts";
 import { openSqliteDatabase } from "../../src/learning-scientist/store/sqlite-compat.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const PRODUCT_CLI = resolve(import.meta.dir, "../../src/learning-scientist/host/product-cli.mjs");
 
@@ -107,7 +108,7 @@ describe("r8 independent review regressions (bracketed reader header parsing, si
         h.close();
       }
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
 
     // 2. Question matching both linear-rate and shortest-window patterns performs only ONE real detail read per revision
@@ -190,7 +191,7 @@ describe("r8 independent review regressions (bracketed reader header parsing, si
         ScientistKernel.prototype.inspect = origInspect;
       }
     } finally {
-      rmSync(ws2, { recursive: true, force: true });
+      removeDirWithRetry(ws2);
     }
   });
 
@@ -215,7 +216,7 @@ describe("r8 independent review regressions (bracketed reader header parsing, si
       });
       expect(runCli(ws1, "learning.solve", { question: ask() })["answer"]).toBe(12);
     } finally {
-      rmSync(ws1, { recursive: true, force: true });
+      removeDirWithRetry(ws1);
     }
 
     // 2. Prediction-only trial T7 does NOT produce a witnessed check.
@@ -237,7 +238,7 @@ describe("r8 independent review regressions (bracketed reader header parsing, si
       );
       expect(witnesses).toEqual([]);
     } finally {
-      rmSync(ws2, { recursive: true, force: true });
+      removeDirWithRetry(ws2);
     }
 
     // 3. Aborted/discarded trial T7 between input and output does NOT produce a witnessed check.
@@ -259,7 +260,7 @@ describe("r8 independent review regressions (bracketed reader header parsing, si
       );
       expect(witnesses).toEqual([]);
     } finally {
-      rmSync(ws3, { recursive: true, force: true });
+      removeDirWithRetry(ws3);
     }
 
     // 4. Temporal polarity inversion: "immediately before quiet mode is disabled" means quiet mode is STILL ENABLED!
@@ -286,7 +287,7 @@ describe("r8 independent review regressions (bracketed reader header parsing, si
         })["answer"],
       ).toBe(12);
     } finally {
-      rmSync(ws4, { recursive: true, force: true });
+      removeDirWithRetry(ws4);
     }
 
     // 5. Negated reconciliation ("have not been reconciled") must NOT resolve an active conflict!
@@ -317,7 +318,7 @@ describe("r8 independent review regressions (bracketed reader header parsing, si
       });
       expect(runCli(ws5, "learning.solve", { question: ask() })["answer"]).toBeNull();
     } finally {
-      rmSync(ws5, { recursive: true, force: true });
+      removeDirWithRetry(ws5);
     }
   });
 
@@ -450,7 +451,7 @@ describe("r8 independent review regressions (bracketed reader header parsing, si
         expect(misSeg).not.toContain("validity=supported_in_context");
       }
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
 
     // 4. Legacy sealed r6 workspace with a persisted supported_in_context chapter whose Outcome is pending:
@@ -596,7 +597,7 @@ describe("r8 independent review regressions (bracketed reader header parsing, si
       expect(pendingChSeg).toBeDefined();
       expect(pendingChSeg).not.toContain("validity=supported_in_context");
     } finally {
-      rmSync(wsLegacy, { recursive: true, force: true });
+      removeDirWithRetry(wsLegacy);
     }
   });
 
@@ -832,7 +833,7 @@ describe("r8 independent review regressions (bracketed reader header parsing, si
       expect(web("GET", "/api/inspect?id=r1&source=management").status).toBe(404);
       expect(web("GET", "/api/inspect?id=r1&source=notebook_sqlite").status).toBe(200);
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 });

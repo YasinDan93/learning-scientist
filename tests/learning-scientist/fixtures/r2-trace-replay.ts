@@ -8,7 +8,7 @@
  *   bun tests/learning-scientist/fixtures/r2-trace-replay.ts
  */
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -17,6 +17,7 @@ import {
   runRetirementPairedComparison,
 } from "../../../src/learning-scientist/evaluation/paired-runner.ts";
 import type { PublicLookupView } from "../../../src/learning-scientist/policies/retrieval-and-fading.ts";
+import { removeDirWithRetry } from "../helpers.ts";
 
 const PRODUCT_CLI = resolve("src/learning-scientist/host/product-cli.mjs");
 
@@ -336,5 +337,5 @@ try {
     ),
   );
 } finally {
-  rmSync(root, { recursive: true, force: true });
+  removeDirWithRetry(root);
 }

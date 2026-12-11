@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ScientistKernel } from "../../src/learning-scientist/kernel.ts";
@@ -23,6 +23,60 @@ import {
   type SourceKind,
   type WorkspaceCoordinates,
 } from "../../src/learning-scientist/store/types.ts";
+
+const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSyncMs(ms: number): void {
+  Atomics.wait(SLEEP_ARRAY, 0, 0, ms);
+}
+
+function makeWritableBestEffort(target: string): void {
+  try {
+    const st = lstatSync(target);
+    if (st.isSymbolicLink()) return;
+    if (st.isDirectory()) {
+      try {
+        chmodSync(target, 0o700);
+      } catch {
+        // Best-effort permission reset for teardown.
+      }
+      for (const entry of readdirSync(target)) {
+        makeWritableBestEffort(join(target, entry));
+      }
+    } else {
+      try {
+        chmodSync(target, 0o600);
+      } catch {
+        // Best-effort permission reset for teardown.
+      }
+    }
+  } catch {
+    // Ignore missing or unreadable entries during teardown.
+  }
+}
+
+/**
+ * Removes a temporary test directory with retry on Windows SQLite handle
+ * teardown races (EBUSY / EPERM / ENOTEMPTY). Never fails a test on teardown.
+ */
+export function removeDirWithRetry(dir: string): void {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code !== "EBUSY" && code !== "EPERM" && code !== "EACCES" && code !== "ENOTEMPTY") {
+        throw error;
+      }
+      if (code === "EPERM" || code === "EACCES") {
+        makeWritableBestEffort(dir);
+      }
+      if (attempt >= 20) return;
+      sleepSyncMs(100);
+    }
+  }
+}
 
 export interface TempSqliteFixture {
   readonly dir: string;
@@ -78,7 +132,7 @@ export function createTempSqliteFixture(
           // Ignore double-close.
         }
       }
-      rmSync(dir, { recursive: true, force: true });
+      removeDirWithRetry(dir);
     },
   };
 }

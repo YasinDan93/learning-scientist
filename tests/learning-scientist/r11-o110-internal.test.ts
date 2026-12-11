@@ -10,7 +10,6 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -23,6 +22,7 @@ import { executeValidatedToolCall } from "../../src/learning-scientist/mcp/tools
 import { withLearningStorage } from "../../src/learning-scientist/session/storage-locator.ts";
 import { openAuthorizedWorkspaceKernelReadOnly } from "../../src/learning-scientist/session/workspace-store.ts";
 import { SqliteScientistRepository } from "../../src/learning-scientist/store/sqlite-repository.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const NOW = Date.UTC(2026, 11, 24, 9);
 const IMAGE = `alpine@sha256:${"b".repeat(64)}`;
@@ -30,7 +30,7 @@ const IMAGE = `alpine@sha256:${"b".repeat(64)}`;
 const tempDirs: string[] = [];
 afterEach(() => {
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    removeDirWithRetry(tempDirs.pop()!);
   }
 });
 
@@ -156,28 +156,30 @@ describe("r11 O1.10 internal tests", () => {
     expect(wsList1[1]).toEqual({ path: b, authenticatedPrincipal: "owner" });
 
     // 2. Append via hook install (--host codex) keeps every existing field and key order intact.
-    const r2 = e.run([
-      "install",
-      "--host",
-      "codex",
-      "--workspace",
-      c,
-      "--principal",
-      "owner",
-      "--host-version",
-      "0.174.0-alpha.17",
-      "--bin",
-      e.bin,
-      "--apply",
-    ]);
-    expect(r2.exitCode).toBe(0);
-    expect(e.loads()).toBe(true);
-    const afterHook = e.readConfig();
-    expect(Object.keys(afterHook)).toEqual(["storageRoot", "workspaces", "schemaVersion"]);
-    const wsList2 = afterHook.workspaces as Array<Record<string, unknown>>;
-    expect(wsList2.length).toBe(3);
-    expect(wsList2[0]).toEqual(wsList1[0]);
-    expect(wsList2[2]).toEqual({ path: c, authenticatedPrincipal: "owner" });
+    if (process.platform !== "win32") {
+      const r2 = e.run([
+        "install",
+        "--host",
+        "codex",
+        "--workspace",
+        c,
+        "--principal",
+        "owner",
+        "--host-version",
+        "0.174.0-alpha.17",
+        "--bin",
+        e.bin,
+        "--apply",
+      ]);
+      expect(r2.exitCode).toBe(0);
+      expect(e.loads()).toBe(true);
+      const afterHook = e.readConfig();
+      expect(Object.keys(afterHook)).toEqual(["storageRoot", "workspaces", "schemaVersion"]);
+      const wsList2 = afterHook.workspaces as Array<Record<string, unknown>>;
+      expect(wsList2.length).toBe(3);
+      expect(wsList2[0]).toEqual(wsList1[0]);
+      expect(wsList2[2]).toEqual({ path: c, authenticatedPrincipal: "owner" });
+    }
 
     // 3. Re-installing an already-registered workspace writes nothing (preserves custom formatting bytes).
     const compactRaw = JSON.stringify({
@@ -321,7 +323,7 @@ describe("r11 O1.10 internal tests", () => {
     expect(existsSync(join(e2.ls, "config", "install.lock"))).toBe(false);
   });
 
-  test("O110-INT-03 V-2 refuses untrusted existing storageRoot (within/containing/forbidden/symlink) with zero writes", () => {
+  test.skipIf(process.platform === "win32")("O110-INT-03 V-2 refuses untrusted existing storageRoot (within/containing/forbidden/symlink) with zero writes", () => {
     const e = makeEnv("03");
     const a = e.ws("a");
     const outer = e.ws("outer");

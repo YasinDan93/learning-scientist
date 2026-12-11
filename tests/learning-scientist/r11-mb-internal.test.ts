@@ -20,8 +20,10 @@ import { openWorkspaceKernel } from "../../src/learning-scientist/host/learning-
 import { createTrustedHostCapabilities } from "../../src/learning-scientist/host/trusted-intake.ts";
 import { loadLearningMcpConfig } from "../../src/learning-scientist/mcp/config.ts";
 import { createLearningMcpServer } from "../../src/learning-scientist/mcp/server.ts";
+import { NO_AUTHORIZED_NOTEBOOK_HINT } from "../../src/learning-scientist/mcp/tools.ts";
 import { withLearningStorage } from "../../src/learning-scientist/session/storage-locator.ts";
 import { migrateWorkspaceStorage } from "../../src/learning-scientist/session/storage-migration.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const BIN_PATH = join(REPO_ROOT, "src/learning-scientist/mcp/bin.ts");
@@ -29,7 +31,7 @@ const BIN_PATH = join(REPO_ROOT, "src/learning-scientist/mcp/bin.ts");
 const cleanupDirs: string[] = [];
 afterEach(() => {
   while (cleanupDirs.length > 0) {
-    rmSync(cleanupDirs.pop()!, { recursive: true, force: true });
+    removeDirWithRetry(cleanupDirs.pop()!);
   }
 });
 
@@ -86,24 +88,36 @@ describe("r11 M-b self-written internal boundary tests (handoff gate #8)", () =>
     const s = makeSandbox("no-provision");
     const { callTool } = openClient(s);
 
-    // Blank workspace: all four tools report no_authorized_notebook and leave workspace empty.
+    // Blank workspace: all four tools report no_authorized_notebook with bootstrap hint and leave workspace empty.
     const rRecall = callTool("ls_recall", { query: "cache keys?" }).result;
     expect(rRecall.isError).toBe(false);
-    expect(rRecall.structuredContent).toEqual({ status: "no_authorized_notebook", deliveryId: null, contextBytes: 0 });
+    expect(rRecall.structuredContent).toEqual({
+      status: "no_authorized_notebook",
+      deliveryId: null,
+      contextBytes: 0,
+      hint: NO_AUTHORIZED_NOTEBOOK_HINT,
+    });
     expect(rRecall.content).toEqual([{ type: "text", text: "" }]);
 
     const rStatus = callTool("ls_status", {}).result;
     expect(rStatus.isError).toBe(false);
-    expect(rStatus.structuredContent).toEqual({ status: "no_authorized_notebook" });
-    expect(JSON.parse(rStatus.content[0].text)).toEqual({ status: "no_authorized_notebook" });
+    expect(rStatus.structuredContent).toEqual({ status: "no_authorized_notebook", hint: NO_AUTHORIZED_NOTEBOOK_HINT });
+    expect(JSON.parse(rStatus.content[0].text)).toEqual({
+      status: "no_authorized_notebook",
+      hint: NO_AUTHORIZED_NOTEBOOK_HINT,
+    });
 
     const rInspect = callTool("ls_inspect", { revisionId: "rev-any" }).result;
     expect(rInspect.isError).toBe(false);
-    expect(rInspect.structuredContent).toEqual({ status: "no_authorized_notebook" });
+    expect(rInspect.structuredContent).toEqual({ status: "no_authorized_notebook", hint: NO_AUTHORIZED_NOTEBOOK_HINT });
 
     const rPropose = callTool("ls_propose", { claimKey: "rule:x", summary: "do not provision" }).result;
     expect(rPropose.isError).toBe(false);
-    expect(rPropose.structuredContent).toEqual({ status: "no_authorized_notebook" });
+    expect(rPropose.structuredContent).toEqual({ status: "no_authorized_notebook", hint: NO_AUTHORIZED_NOTEBOOK_HINT });
+    expect(NO_AUTHORIZED_NOTEBOOK_HINT).toContain(
+      "learning-scientist remember --workspace <path> --principal <principal> --key <key> --summary <text> --apply",
+    );
+    expect(NO_AUTHORIZED_NOTEBOOK_HINT).toContain("interactive terminal");
     expect(readdirSync(s.ws)).toEqual([]);
 
     // Revoked grant: all four tools return grant_revoked and do not re-provision or write.
@@ -222,21 +236,23 @@ describe("r11 M-b self-written internal boundary tests (handoff gate #8)", () =>
     expect(JSON.parse(srv.handleLine("42")!).error.code).toBe(-32600);
     expect(rpc("tools/call", "not-an-object").error.code).toBe(-32602);
 
-    // Symlink duplicate workspaces in config are rejected by realpath deduplication.
-    const wsLink = join(s.base, "ws-alias");
-    symlinkSync(s.ws, wsLink);
-    const dupCfg = join(s.root, "config", "dup.json");
-    writeFileSync(
-      dupCfg,
-      JSON.stringify({
-        schemaVersion: 1,
-        workspaces: [
-          { path: s.ws, authenticatedPrincipal: "owner" },
-          { path: wsLink, authenticatedPrincipal: "owner" },
-        ],
-      }),
-    );
-    expect(loadLearningMcpConfig(dupCfg, [s.fakeTmp]).ok).toBe(false);
+    // Symlink duplicate workspaces in config are rejected by realpath deduplication (POSIX).
+    if (process.platform !== "win32") {
+      const wsLink = join(s.base, "ws-alias");
+      symlinkSync(s.ws, wsLink);
+      const dupCfg = join(s.root, "config", "dup.json");
+      writeFileSync(
+        dupCfg,
+        JSON.stringify({
+          schemaVersion: 1,
+          workspaces: [
+            { path: s.ws, authenticatedPrincipal: "owner" },
+            { path: wsLink, authenticatedPrincipal: "owner" },
+          ],
+        }),
+      );
+      expect(loadLearningMcpConfig(dupCfg, [s.fakeTmp]).ok).toBe(false);
+    }
   });
 
   test("Gate 8.3: ls_recall matches Codex hook byte-for-byte with rule + 1c checkpoint + refuted decision + 1d experience-state; ls_status returns experience only when both keys given", () => {
@@ -373,6 +389,16 @@ describe("r11 M-b self-written internal boundary tests (handoff gate #8)", () =>
     });
     expect(badFlag.status).toBe(2);
     expect(badFlag.stdout).toBe("");
+
+    // Relative --config path prints explicit absolute-path guidance on stderr.
+    const relCfg = spawnSync(process.execPath, [BIN_PATH, "--config", "../ws-mcp.json", "--workspace", s.ws], {
+      input: "",
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    expect(relCfg.status).toBe(0);
+    expect(relCfg.stderr).toContain("config_invalid");
+    expect(relCfg.stderr).toContain("absolute path");
 
     // Notifications + blank lines ONLY -> zero bytes on stdout, exit 0.
     const notifOnly =

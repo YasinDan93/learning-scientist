@@ -31,6 +31,7 @@ import {
   withLearningStorage,
 } from "../../src/learning-scientist/session/storage-locator.ts";
 import { migrateWorkspaceStorage } from "../../src/learning-scientist/session/storage-migration.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const cleanupDirs: string[] = [];
 afterEach(() => {
@@ -41,7 +42,7 @@ afterEach(() => {
     } catch {
       // ignore
     }
-    rmSync(dir, { recursive: true, force: true });
+    removeDirWithRetry(dir);
   }
 });
 

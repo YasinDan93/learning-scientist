@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,6 +15,7 @@ import {
 import { createTrustedHostCapabilities } from "../../src/learning-scientist/host/trusted-intake.ts";
 import { loadM2Sidecar } from "../../src/learning-scientist/session/sidecar.ts";
 import { withLearningStorage } from "../../src/learning-scientist/session/storage-locator.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const V = { matrixRevision: "r11-2b1-internal", status: "supported", version: "x" } as const;
 const P = "local-workspace-user";
@@ -23,7 +24,7 @@ let seq = 0;
 
 afterEach(() => {
   while (dirs.length > 0) {
-    rmSync(dirs.pop()!, { recursive: true, force: true });
+    removeDirWithRetry(dirs.pop()!);
   }
 });
 
@@ -229,7 +230,7 @@ describe("r11 2b.1 internal verification", () => {
     mkdirSync(blockedRoot, { recursive: true });
     const blockedWs = join(blockedRoot, "sub");
     mkdirSync(join(blockedWs, ".learning-scientist"), { recursive: true });
-    writeFileSync(join(blockedWs, ".learning-scientist", "migrated.json"), JSON.stringify({ schemaVersion: 1 }));
+    writeFileSync(join(blockedWs, ".learning-scientist", "MIGRATED.json"), JSON.stringify({ schemaVersion: 1 }));
     withLearningStorage({ root: join(blockedRoot, "inside"), forbiddenRoots: [blockedRoot] }, () => {
       const r3 = createTrustedHostCapabilities({ workspace: blockedWs, authenticatedPrincipal: P }).userTurn.clearCrossScriptReview({
         eventId: "clr-unavail",

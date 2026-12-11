@@ -1,7 +1,7 @@
 // r11 M-b stdio MCP server CLI entry point (Spec §2 P-1, §4 C-3/C-5).
 // Purely erasable TypeScript (Node & Bun compatible). Zero regex literals.
 
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createLearningMcpServer } from "./server.ts";
 
@@ -45,7 +45,15 @@ export function runLearningMcpBin(argv: readonly string[] = process.argv.slice(2
     workspace: parsed.workspace !== undefined ? parsed.workspace : process.cwd(),
     env: process.env,
   });
-  if (server.state !== "ready") process.stderr.write(`learning-scientist-mcp: ${server.state}\n`);
+  if (server.state !== "ready") {
+    if (server.state === "config_invalid" && !isAbsolute(parsed.configPath)) {
+      process.stderr.write(
+        `learning-scientist-mcp: config_invalid (--config path must be an absolute path; got "${parsed.configPath}")\n`,
+      );
+    } else {
+      process.stderr.write(`learning-scientist-mcp: ${server.state}\n`);
+    }
+  }
 
   let buffer = "";
   const emit = (rawLine: string): void => {

@@ -327,6 +327,9 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
   return { ok: true, call: { name: "ls_propose", args: out } };
 }
 
+export const NO_AUTHORIZED_NOTEBOOK_HINT =
+  "Workspace has no authorized notebook yet. Ask the workspace owner to run this in their own interactive terminal: learning-scientist remember --workspace <path> --principal <principal> --key <key> --summary <text> --apply";
+
 export function toolErrorResult(status: string): McpToolCallResult {
   const structuredContent = { status };
   return { content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent, isError: true };
@@ -334,13 +337,22 @@ export function toolErrorResult(status: string): McpToolCallResult {
 
 function recallResult(status: string, deliveryId: string | null, context: string): McpToolCallResult {
   const contextBytes = deliveryId !== null ? Buffer.byteLength(context, "utf8") : 0;
+  const hint = deliveryId === null && status === "no_authorized_notebook" ? NO_AUTHORIZED_NOTEBOOK_HINT : undefined;
   const structuredContent: Record<string, unknown> =
-    deliveryId !== null ? { status, deliveryId, contextBytes, context } : { status, deliveryId, contextBytes };
+    deliveryId !== null
+      ? { status, deliveryId, contextBytes, context }
+      : hint !== undefined
+        ? { status, deliveryId, contextBytes, hint }
+        : { status, deliveryId, contextBytes };
   return { content: [{ type: "text", text: deliveryId !== null ? context : "" }], structuredContent, isError: false };
 }
 
 function jsonToolResult(structuredContent: Record<string, unknown>): McpToolCallResult {
-  return { content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent, isError: false };
+  const out =
+    structuredContent.status === "no_authorized_notebook"
+      ? { ...structuredContent, hint: NO_AUTHORIZED_NOTEBOOK_HINT }
+      : structuredContent;
+  return { content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out, isError: false };
 }
 
 function runCheckToolResult(

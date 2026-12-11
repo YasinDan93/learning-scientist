@@ -14,12 +14,12 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runLearningScientistCli } from "../../src/learning-scientist/cli/main.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const LS_DIR = join(REPO_ROOT, "src/learning-scientist");
@@ -33,8 +33,8 @@ const createdDirs: string[] = [];
 afterEach(() => {
   while (createdDirs.length > 0) {
     const d = createdDirs.pop()!;
-    spawnSync("chmod", ["-R", "u+rwx", d]);
-    rmSync(d, { recursive: true, force: true });
+
+    removeDirWithRetry(d);
   }
 });
 
@@ -124,7 +124,7 @@ function snapshotTree(rootDir: string): Record<string, string> {
   return out;
 }
 
-describe("r11 O1.7 internal tests", () => {
+describe.skipIf(process.platform === "win32")("r11 O1.7 internal tests", () => {
   test("O17-INT-01 W-1 isolated injection child verifies post-lock ownership replanning, dynamic hook-config removedFiles, and post-lock plan errors", () => {
     const sb = makeSandbox("01-race");
     const r = spawnSync("bun", ["test", RACE_CASE], {

@@ -6,12 +6,12 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { runClaudeHookEntry } from "../../src/learning-scientist/host/claude-code/hook-entry.ts";
 import { parseClaudeFailureError } from "../../src/learning-scientist/host/claude-code/tool-event-mapper.ts";
@@ -19,6 +19,7 @@ import { openWorkspaceKernel } from "../../src/learning-scientist/host/learning-
 import { createTrustedHostCapabilities } from "../../src/learning-scientist/host/trusted-intake.ts";
 import { loadM2Sidecar, m2SidecarPath } from "../../src/learning-scientist/session/sidecar.ts";
 import { withLearningStorage } from "../../src/learning-scientist/session/storage-locator.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const CC = join(ROOT, "src/learning-scientist/host/claude-code");
@@ -28,7 +29,7 @@ const PID = "prompt-h1-int-01";
 
 const dirs: string[] = [];
 afterEach(() => {
-  while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  while (dirs.length > 0) removeDirWithRetry(dirs.pop()!);
 });
 
 interface TestEnv {
@@ -419,7 +420,7 @@ describe("r11 H1 internal verification", () => {
     for (const f of files) {
       const p = spawnSync(
         "node",
-        ["--experimental-strip-types", "--no-warnings", "-e", `import(${JSON.stringify(join(CC, f))}).then(()=>process.exit(0),()=>process.exit(3))`],
+        ["--experimental-strip-types", "--no-warnings", "-e", `import(${JSON.stringify(pathToFileURL(join(CC, f)).href)}).then(()=>process.exit(0),()=>process.exit(3))`],
         { encoding: "utf8", env: { ...process.env, LEARNING_SCIENTIST_HOME: tmpdir() } },
       );
       expect(p.status).toBe(0);

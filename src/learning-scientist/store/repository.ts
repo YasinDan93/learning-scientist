@@ -256,6 +256,7 @@ export interface SettlementCommitRequest {
   readonly newEvidenceEdges: readonly EvidenceEdgeRecord[];
   readonly workspaceAnchor?: WorkspaceAnchor | null;
   readonly localProbe?: LocalProbeRecord | null;
+  readonly alignToHead?: boolean;
   readonly nowMs: number;
 }
 

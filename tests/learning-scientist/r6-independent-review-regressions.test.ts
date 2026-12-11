@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -12,6 +12,7 @@ import {
   dispatchManagementWebRequest,
   getManagementStoragePath,
 } from "../../src/learning-scientist/management/web-server.ts";
+import { removeDirWithRetry } from "./helpers.ts";
 
 const PRODUCT_CLI = resolve(import.meta.dir, "../../src/learning-scientist/host/product-cli.mjs");
 
@@ -177,7 +178,7 @@ describe("r6 independent review regressions (cue fetch, prompt preservation, eve
           .some((s) => s.includes(noteId) && s.includes("status=index_only")),
       ).toBe(true);
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 
@@ -304,7 +305,7 @@ describe("r6 independent review regressions (cue fetch, prompt preservation, eve
       );
       expect(chEntry).toContain("validity=supported_in_context");
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 
@@ -374,7 +375,7 @@ describe("r6 independent review regressions (cue fetch, prompt preservation, eve
       expect(reDisputed["answer"]).toBeNull();
       expect(reDisputed["abstainedReason"]).toBe("conflicting_independent_observations");
     } finally {
-      rmSync(ws1, { recursive: true, force: true });
+      removeDirWithRetry(ws1);
     }
 
     // 2. Negated polarity ("not enabled", "isn't enabled")
@@ -399,7 +400,7 @@ describe("r6 independent review regressions (cue fetch, prompt preservation, eve
         })["answer"],
       ).toBeNull();
     } finally {
-      rmSync(ws2, { recursive: true, force: true });
+      removeDirWithRetry(ws2);
     }
 
     // 3. One-cycle arithmetic contradiction + lost-sample non-witness
@@ -419,7 +420,7 @@ describe("r6 independent review regressions (cue fetch, prompt preservation, eve
         runCli(ws3, "learning.solve", { readerId: "r", question: ask("enabled") })["answer"],
       ).toBeNull();
     } finally {
-      rmSync(ws3, { recursive: true, force: true });
+      removeDirWithRetry(ws3);
     }
 
     const ws4 = mkdtempSync(join(tmpdir(), "ls-r6-learn4-"));
@@ -440,7 +441,7 @@ describe("r6 independent review regressions (cue fetch, prompt preservation, eve
       );
       expect(witnessLines).toEqual([]);
     } finally {
-      rmSync(ws4, { recursive: true, force: true });
+      removeDirWithRetry(ws4);
     }
   });
 
@@ -640,7 +641,7 @@ describe("r6 independent review regressions (cue fetch, prompt preservation, eve
       expect(cliRes.revisionId).not.toBe("r1");
       expect(cliRes.revisionId).not.toBe(manual.revisionId);
     } finally {
-      rmSync(ws, { recursive: true, force: true });
+      removeDirWithRetry(ws);
     }
   });
 });

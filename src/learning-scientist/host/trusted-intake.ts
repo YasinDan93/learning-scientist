@@ -960,6 +960,7 @@ function executeWriteAheadUserCommit(
       newRevisions: [rev],
       newLifecycles: [lc],
       newEvidenceEdges: [edge],
+      alignToHead: true,
       nowMs,
     });
 
@@ -1398,6 +1399,7 @@ function executeWriteAheadVerifiedCommit(
       newRevisions: [rev],
       newLifecycles: [lc],
       newEvidenceEdges: [edge],
+      alignToHead: true,
       nowMs,
     });
 
@@ -2193,6 +2195,7 @@ export function createTrustedHostCapabilities(
           newRevisions: [rev],
           newLifecycles: [lc],
           newEvidenceEdges: [edge],
+          alignToHead: true,
           nowMs,
         });
 
