@@ -39,7 +39,8 @@ jobs:
         run: bun run typecheck
 
       - name: Run tests
-        run: bun run test
+        # Hosted Windows runners can exceed Bun's 5s per-test default.
+        run: bun run test --timeout 30000
 
       - name: Build host binary
         run: bun run build
