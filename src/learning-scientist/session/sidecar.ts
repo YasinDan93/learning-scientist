@@ -336,43 +336,70 @@ export function mutateM2SidecarLocked<T>(
           throw err;
         }
         // Inspect existing lock file INSIDE the OS-kernel exclusive lock.
+        // Every legitimate writer holds the kernel mutex from before creating `m2-state.lock`
+        // until after unlinking it, so an empty, half-written, unparseable, or non-object
+        // lock file observed here can only come from a creator that died before finishing
+        // its write and is reclaimed immediately.
         // NEVER steal a lock held by a live PID regardless of age!
         let shouldReclaim = false;
         let rawLock: string | null = null;
+        let readFailed = false;
         try {
           rawLock = readFileSync(lockPath, "utf8");
-          const parsed = JSON.parse(rawLock) as {
-            readonly pid?: unknown;
-            readonly acquiredAt?: unknown;
-            readonly nonce?: unknown;
-          };
-          if (typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
-            shouldReclaim = !isProcessAlive(parsed.pid);
-          } else {
-            const mtimeAgeMs = Date.now() - statSync(lockPath).mtimeMs;
-            shouldReclaim = mtimeAgeMs > staleLockMs;
-          }
         } catch {
-          // Lock file may be mid-write by an external holder or corrupted: NEVER unlink immediately.
+          readFailed = true;
+        }
+
+        if (readFailed) {
+          // Lock disappeared concurrently; retry acquire immediately under kernel mutex.
           try {
-            const mtimeAgeMs = Date.now() - statSync(lockPath).mtimeMs;
-            if (mtimeAgeMs > staleLockMs) {
-              rawLock = readFileSync(lockPath, "utf8");
-              shouldReclaim = true;
-            }
+            writeExclusiveLockFile(lockPath, lockPayload);
+            acquired = true;
           } catch {
-            // Lock disappeared concurrently; retry acquire immediately under kernel mutex.
+            // Fall through to release kernel mutex and retry.
+          }
+        } else if (rawLock !== null) {
+          let parsed: unknown;
+          let parseFailed = false;
+          if (rawLock.trim().length === 0) {
+            parseFailed = true;
+          } else {
             try {
-              writeExclusiveLockFile(lockPath, lockPayload);
-              acquired = true;
+              parsed = JSON.parse(rawLock);
             } catch {
-              // Fall through to release kernel mutex and retry.
+              parseFailed = true;
+            }
+          }
+
+          if (parseFailed || typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            shouldReclaim = true;
+          } else {
+            const parsedObj = parsed as { readonly pid?: unknown };
+            if (
+              typeof parsedObj.pid === "number" &&
+              Number.isInteger(parsedObj.pid) &&
+              parsedObj.pid > 0
+            ) {
+              shouldReclaim = !isProcessAlive(parsedObj.pid);
+            } else {
+              try {
+                const mtimeAgeMs = Date.now() - statSync(lockPath).mtimeMs;
+                shouldReclaim = mtimeAgeMs > staleLockMs;
+              } catch {
+                // Lock disappeared concurrently; retry acquire immediately under kernel mutex.
+                try {
+                  writeExclusiveLockFile(lockPath, lockPayload);
+                  acquired = true;
+                } catch {
+                  // Fall through to release kernel mutex and retry.
+                }
+              }
             }
           }
         }
 
         if (!acquired && shouldReclaim && rawLock !== null) {
-          // Atomic reclamation under OS-kernel mutex: unlink dead lock and immediately
+          // Atomic reclamation under OS-kernel mutex: unlink dead/incomplete lock and immediately
           // create our own lock file BEFORE releasing the kernel mutex!
           try {
             if (readFileSync(lockPath, "utf8") === rawLock) {

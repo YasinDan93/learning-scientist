@@ -492,8 +492,8 @@ describe("r11 O1 internal tests", () => {
 
     const sb = makeSandbox("07");
     expect(RELEASE_TARGETS).toEqual(["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "windows-x64"]);
-    expect(artifactName("windows-x64")).toBe("learning-scientist-0.1.2-windows-x64.exe");
-    expect(artifactName("linux-x64")).toBe("learning-scientist-0.1.2-linux-x64");
+    expect(artifactName("windows-x64")).toBe("learning-scientist-0.1.3-windows-x64.exe");
+    expect(artifactName("linux-x64")).toBe("learning-scientist-0.1.3-linux-x64");
     expect(runOssBuild(ROOT, "relative/out", [hostTarget()])).toEqual({ ok: false, reason: "out_invalid" });
     expect(runOssBuild(ROOT, join(ROOT, "inside-dist"), [hostTarget()])).toEqual({ ok: false, reason: "out_invalid" });
     const nonEmpty = join(sb.root, "non-empty");

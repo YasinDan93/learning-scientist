@@ -2030,6 +2030,46 @@ export class SqliteScientistRepository implements ScientistRepository {
         const existingReceipt = this.getCommitReceipt(request.coords, request.commitId);
         if (existingReceipt) {
           if (existingReceipt.payloadDigest === request.payloadDigest) {
+            if (request.alignToHead === true) {
+              const checkDisps =
+                request.dispositions.length > 0 ? request.dispositions : existingReceipt.dispositions;
+              for (const disp of checkDisps) {
+                const prior = this.db
+                  .query(
+                    `SELECT payload_digest FROM committed_events
+                     WHERE project_namespace = ? AND worktree_id = ?
+                       AND task_stream_id = ? AND workspace_epoch_id = ?
+                       AND event_id = ?`,
+                  )
+                  .get(
+                    request.coords.projectNamespace,
+                    request.coords.worktreeId,
+                    request.coords.taskStreamId,
+                    request.coords.workspaceEpochId,
+                    disp.eventId,
+                  ) as { payload_digest: string } | null;
+                const hasIncomingDigest = Object.prototype.hasOwnProperty.call(
+                  request.eventPayloadDigests,
+                  disp.eventId,
+                );
+                const incomingDigest = hasIncomingDigest
+                  ? request.eventPayloadDigests[disp.eventId]
+                  : undefined;
+                if (
+                  !prior ||
+                  typeof incomingDigest !== "string" ||
+                  incomingDigest.length === 0 ||
+                  prior.payload_digest !== incomingDigest
+                ) {
+                  return {
+                    status: "conflict",
+                    reason: "event_id_payload_mismatch",
+                    currentSnapshotRevision: stream.snapshotRevision,
+                    currentCursor: stream.contiguousCursor,
+                  };
+                }
+              }
+            }
             return { status: "already_applied", receipt: existingReceipt };
           }
           return {
@@ -2069,9 +2109,21 @@ export class SqliteScientistRepository implements ScientistRepository {
               disp.eventId,
             ) as { commit_id: string; payload_digest: string } | null;
 
-          const incomingDigest = request.eventPayloadDigests[disp.eventId];
+          const hasIncomingDigest = Object.prototype.hasOwnProperty.call(
+            request.eventPayloadDigests,
+            disp.eventId,
+          );
+          const incomingDigest = hasIncomingDigest
+            ? request.eventPayloadDigests[disp.eventId]
+            : undefined;
           if (prior) {
-            if (incomingDigest !== undefined && prior.payload_digest !== incomingDigest) {
+            const digestMismatch =
+              request.alignToHead === true
+                ? typeof incomingDigest !== "string" ||
+                  incomingDigest.length === 0 ||
+                  prior.payload_digest !== incomingDigest
+                : incomingDigest !== undefined && prior.payload_digest !== incomingDigest;
+            if (digestMismatch) {
               return {
                 status: "conflict",
                 reason: "event_id_payload_mismatch",

@@ -23,7 +23,7 @@ It stores verified project rules, decisions, execution receipts, and worked-erro
 
 - **Local only**: runs completely on your machine and uploads nothing.
 - **No reading by default**: blank workspaces are never provisioned or read automatically by hooks, `doctor`, or `proposals list`.
-- **AGY exception**: once you install the AGY hook for a workspace, on every turn after the first in a conversation the hook reads that conversation's transcript from the AGY data directory even if the workspace is blank or revoked; anything read while unauthorized is never saved, never injected, and never imported retroactively if you authorize later (see [Known Limitations](#known-limitations-v012)).
+- **AGY exception**: once you install the AGY hook for a workspace, on every turn after the first in a conversation the hook reads that conversation's transcript from the AGY data directory even if the workspace is blank or revoked; anything read while unauthorized is never saved, never injected, and never imported retroactively if you authorize later (see [Known Limitations](#known-limitations-v013)).
 - **Explicit folder authorization**: each workspace requires an explicit owner grant (created on your first confirmed `learning-scientist remember`) before memory is written or injected.
 - **Zero telemetry**: no background network calls or external model calls.
 
@@ -217,7 +217,9 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `state/`: per-conversation AGY cursor and fingerprint files
   - `workspaces/`: external SQLite notebooks and sidecars (`~/.learning-scientist/workspaces/`)
 
-## Known Limitations (v0.1.2)
+## Known Limitations (v0.1.3)
+
+- **Transient lock-wait errors under concurrent writes**: if another process holds the notebook write lock for more than about 1.6 seconds, a concurrent call may return `storage_unavailable` or `busy_exhausted`; the notebook is intact and retrying the call succeeds.
 
 - **Declared host version**: hooks trust the host version declared at install time (`--host-version`) and do not detect host upgrades; after upgrading, run `learning-scientist install` again, or run `learning-scientist uninstall --apply` if the new version is not in the matrix.
 - **AGY transcript reads**: on every turn after the first in an AGY conversation (the first turn only records the starting cursor), the hook reads that conversation's transcript from the AGY data directory to advance its scan cursor, even when the workspace is not yet authorized or has been revoked; content read while unauthorized is never saved or injected.

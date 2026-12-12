@@ -761,6 +761,7 @@ export class ScientistKernel {
     });
 
     if (claimed.status === "already_committed") {
+      this.syncPendingSequences(request.coords);
       return {
         status: "duplicate",
         alreadyCommitted: true,
@@ -786,18 +787,33 @@ export class ScientistKernel {
     };
 
     if (claimed.status === "duplicate") {
+      const metas = this.repository.listIngestedMeta(request.coords);
+      this.syncPendingSequences(request.coords, metas);
+      const latestMeta = metas.find((m) => m.eventId === request.eventId);
       const existingRam = this.pendingBuffer
         .list(request.coords, ramLoadedAt)
         .find((e) => e.eventId === request.eventId);
-      if (claimed.state === "pending" && !existingRam) {
-        const reload = this.pendingBuffer.push(finalEvent, ramLoadedAt);
+      if (latestMeta?.state === "settled") {
+        return {
+          status: "duplicate",
+          alreadyCommitted: true,
+          event: { ...finalEvent, sequence: latestMeta.sequence },
+        };
+      }
+      const effectiveFinalEvent =
+        latestMeta && latestMeta.sequence !== finalEvent.sequence
+          ? { ...finalEvent, sequence: latestMeta.sequence }
+          : finalEvent;
+      const isPending = latestMeta ? latestMeta.state === "pending" : claimed.state === "pending";
+      if (isPending && !existingRam) {
+        const reload = this.pendingBuffer.push(effectiveFinalEvent, ramLoadedAt);
         if (reload.status === "backpressure_overflow") {
           return reload;
         }
       }
       return {
         status: "duplicate",
-        event: existingRam ?? finalEvent,
+        event: existingRam ?? effectiveFinalEvent,
       };
     }
 
@@ -917,6 +933,7 @@ export class ScientistKernel {
       artifactBinding: request.artifactBinding ?? null,
     };
 
+    this.syncPendingSequences(request.coords, metas);
     const push = this.pendingBuffer.push(recovered, nowMs);
     if (push.status === "backpressure_overflow") {
       return { status: "backpressure_overflow", reason: push.reason };
@@ -974,6 +991,7 @@ export class ScientistKernel {
     }
 
     const { view } = acquired;
+    this.syncPendingSequences(request.coords, view.ingestedMeta);
     const capturedPendingTail = this.pendingBuffer.snapshotTail(
       request.coords,
       view.contiguousCursor,
@@ -1741,7 +1759,13 @@ export class ScientistKernel {
   settle(request: SettlementCommitRequest): SettlementCommitResult {
     const result = this.repository.commitSettlement(request);
     if (result.status === "published" || result.status === "already_applied") {
-      this.pendingBuffer.releaseThrough(request.coords, result.receipt.publishedCursor);
+      this.pendingBuffer.releaseByEventIds(
+        request.coords,
+        request.dispositions.map((d) => d.eventId),
+      );
+      if (request.alignToHead !== true) {
+        this.pendingBuffer.releaseThrough(request.coords, result.receipt.publishedCursor);
+      }
     }
     return result;
   }
@@ -1785,6 +1809,8 @@ export class ScientistKernel {
       }
       lastSnapshotRev = stream.snapshotRevision;
       lastCursor = stream.contiguousCursor;
+
+      this.syncPendingSequences(request.coords);
 
       const proposal = request.buildProposal(stream, attempt);
       if (!proposal) {
@@ -2028,6 +2054,7 @@ export class ScientistKernel {
 
     try {
       const { view } = acquired;
+      this.syncPendingSequences(input.coords, view.ingestedMeta);
       const pendingTail = this.pendingBuffer.snapshotTail(input.coords, view.contiguousCursor, nowMs);
       const inRamSeqs = new Set(pendingTail.map((e) => e.sequence));
 
@@ -2109,6 +2136,26 @@ export class ScientistKernel {
     } finally {
       this.repository.releaseReadView(acquired.view.pinId);
     }
+  }
+
+  private syncPendingSequences(
+    coords: WorkspaceCoordinates,
+    metas?: readonly IngestedEventMeta[],
+  ): void {
+    if (!this.pendingBuffer.hasEntries(coords)) {
+      return;
+    }
+    const effectiveMetas = metas ?? this.repository.listIngestedMeta(coords);
+    const pendingSeqByEventId = new Map<string, number>();
+    const nonPendingEventIds = new Set<string>();
+    for (const meta of effectiveMetas) {
+      if (meta.state === "pending") {
+        pendingSeqByEventId.set(meta.eventId, meta.sequence);
+      } else {
+        nonPendingEventIds.add(meta.eventId);
+      }
+    }
+    this.pendingBuffer.reconcileSequences(coords, pendingSeqByEventId, nonPendingEventIds);
   }
 
   private analyzeCoverageAndRecovery(

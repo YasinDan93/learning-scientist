@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.3 - 2026-12-11
+
+### Fixed
+
+- Reclaim empty, half-written, unparseable, or non-object `m2-state.lock` files immediately under the kernel mutex so a writer killed between creating and populating the lock file no longer stalls subsequent writes until `staleLockMs` or fails with `sidecar_lock_timeout` (locks held by live processes remain protected regardless of age, and valid JSON locks without a valid `pid` continue to use `staleLockMs`).
+- Synchronize in-memory pending event sequences with durable `ingested_events` metadata across duplicate `ingest`, `inspectRecoveryStatus`, read-view compilation, and `settleWithRetry`, and release settled in-memory entries by event ID without cursor eviction on head-aligned commits so another writer's or handle's head-aligned renumbering neither evicts uncommitted in-memory bodies nor reports spurious recovery gaps while never resurrecting settled events into memory.
+- Require non-empty matching per-event digests (`eventPayloadDigests`) on head-aligned settlement replays (`alignToHead: true`), returning `conflict` / `event_id_payload_mismatch` when a digest is missing or mismatched while leaving default non-head-aligned replay behavior unchanged.
+
+### Changed
+
+- Commit `bun.lock` pinned to the public npm registry and install dependencies with `bun install --frozen-lockfile` in the three-platform GitHub Actions CI workflow.
+
+### Known issues
+
+- When another process holds the notebook write lock for more than about 1.6 seconds, concurrent commands, hooks, or MCP calls may return `storage_unavailable` or `busy_exhausted`; the notebook remains intact and retrying succeeds.
+- These issues affect only the library API used directly from code. The command line, MCP tools and host hooks built into the release binaries open a fresh handle for every call and are not known to be affected (this is based on reading the code, not on a test of every path).
+  - Overlapping library capture or variant-lifecycle writes: when the second write starts after the first has begun committing, it is rejected (for example with `non_contiguous_prefix` or `stale_snapshot`) and retrying succeeds. A capture that starts earlier, before the other write's event is recorded, is not protected this way: the library capture API checks whether a new observation contradicts existing evidence before recording its event, so two captures that start at the same time and read the same existing evidence can both be accepted even if they contradict each other. This has been the case since earlier releases.
+  - A handle that keeps uncommitted events in memory while another process writes to the same notebook can lose the body of one of those events when it later commits a different event without head alignment; if the event has no replay source it is then reported as unrecoverable. This has been the case since earlier releases.
+- If a replacement write is interrupted before committing, the pending replacement can temporarily mask the prior rule until the write completes or is recovered.
+- On Windows, legacy files left inside `<workspace>/.learning-scientist/` after `learning-scientist migrate` keep the read-only attribute; removing them manually may require forced deletion.
+
 ## 0.1.2 - 2026-12-11
 
 ### Added

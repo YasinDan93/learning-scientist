@@ -207,6 +207,67 @@ export class PendingBuffer {
     return before - bucket.entries.length;
   }
 
+  /**
+   * Release specific events from RAM by `eventId` without comparing in-memory sequence numbers.
+   * Safe after head-aligned commits whose durable renumbering may have moved other uncommitted
+   * in-memory events past `publishedCursor`. Pure in-memory operation (zero storage reads).
+   */
+  releaseByEventIds(coords: WorkspaceCoordinates, eventIds: Iterable<string>): number {
+    const bucket = this.buckets.get(coordinatesKey(coords));
+    if (!bucket || bucket.entries.length === 0) return 0;
+    const dropSet = eventIds instanceof Set ? eventIds : new Set(eventIds);
+    if (dropSet.size === 0) return 0;
+    const before = bucket.entries.length;
+    bucket.entries = bucket.entries.filter((entry) => !dropSet.has(entry.event.eventId));
+    return before - bucket.entries.length;
+  }
+
+  hasEntries(coords: WorkspaceCoordinates): boolean {
+    const bucket = this.buckets.get(coordinatesKey(coords));
+    return bucket !== undefined && bucket.entries.length > 0;
+  }
+
+  /**
+   * Reconcile in-memory pending entries with durable `ingested_events` metadata after
+   * another writer renumbers or settles uncommitted events (e.g. head-aligned settlement).
+   * - Updates `sequence` for entries still `pending` in durable storage;
+   * - Drops entries whose durable state is no longer `pending`;
+   * - NEVER adds new events or resurrects already-settled events into RAM.
+   */
+  reconcileSequences(
+    coords: WorkspaceCoordinates,
+    durablePendingSeqByEventId: ReadonlyMap<string, number>,
+    durableNonPendingEventIds?: ReadonlySet<string>,
+  ): number {
+    const bucket = this.buckets.get(coordinatesKey(coords));
+    if (!bucket || bucket.entries.length === 0) {
+      return 0;
+    }
+    let changed = 0;
+    const nextEntries: PendingBucketEntry[] = [];
+    for (const entry of bucket.entries) {
+      if (durableNonPendingEventIds?.has(entry.event.eventId)) {
+        changed += 1;
+        continue;
+      }
+      const durableSeq = durablePendingSeqByEventId.get(entry.event.eventId);
+      if (durableSeq !== undefined && durableSeq !== entry.event.sequence) {
+        nextEntries.push({
+          event: { ...entry.event, sequence: durableSeq },
+          loadedAt: entry.loadedAt,
+        });
+        changed += 1;
+      } else {
+        nextEntries.push(entry);
+      }
+    }
+    if (changed > 0) {
+      nextEntries.sort((a, b) => a.event.sequence - b.event.sequence);
+      bucket.entries = nextEntries;
+    }
+    return changed;
+  }
+
   /** Park a stream on ordinary branch switch without deleting or transferring its events (C10). */
   park(coords: WorkspaceCoordinates, nowMs: number): void {
     const bucket = this.buckets.get(coordinatesKey(coords));
