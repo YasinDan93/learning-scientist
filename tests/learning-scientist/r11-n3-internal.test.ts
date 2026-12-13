@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { runLearningScientistCli } from "../../src/learning-scientist/cli/main.ts";
 import { computeRawItemIdentity } from "../../src/learning-scientist/consolidation/raw-ledger.ts";
 import { createLearningMcpServer } from "../../src/learning-scientist/mcp/server.ts";
@@ -947,7 +947,7 @@ describe("r11 N3 internal verification", () => {
   });
 
   test("N3-INT-06 Node --experimental-strip-types loads all new and updated N3 modules cleanly", () => {
-    const repoRoot = resolve(new URL("../..", import.meta.url).pathname);
+    const repoRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
     const modules = [
       "src/learning-scientist/consolidation/raw-ledger.ts",
       "src/learning-scientist/consolidation/package.ts",
