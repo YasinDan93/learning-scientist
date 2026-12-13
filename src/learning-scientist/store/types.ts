@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../../shared/canonical-json.ts";
+import { isTrustTier, type TrustTier } from "../core/trust-tier.ts";
+
+export { isTrustTier, type TrustTier };
 
 export const PROTOCOL_SCHEMA_VERSION = 1 as const;
 
@@ -20,8 +23,21 @@ export type SourceKind =
   | "tool_result";
 
 export type DurableScope = "project" | "personal" | "team";
-export type NoteKind = "pattern" | "mistake" | "question" | "decision";
-export type NoteValidity = "proposed" | "supported_in_context" | "disputed" | "superseded";
+export const NOTE_KINDS = ["pattern", "mistake", "question", "decision", "abstract"] as const;
+export type NoteKind = (typeof NOTE_KINDS)[number];
+export const NOTE_VALIDITIES = ["proposed", "supported_in_context", "disputed", "superseded"] as const;
+export type NoteValidity = (typeof NOTE_VALIDITIES)[number];
+
+const NOTE_KIND_SET: ReadonlySet<string> = new Set<string>(NOTE_KINDS);
+const NOTE_VALIDITY_SET: ReadonlySet<string> = new Set<string>(NOTE_VALIDITIES);
+
+export function isNoteKind(value: unknown): value is NoteKind {
+  return typeof value === "string" && NOTE_KIND_SET.has(value);
+}
+
+export function isNoteValidity(value: unknown): value is NoteValidity {
+  return typeof value === "string" && NOTE_VALIDITY_SET.has(value);
+}
 export type RecallLevel = "cue" | "summary" | "detail";
 export type ExposureState = "detail" | "summary" | "cue" | "archived";
 export type RetentionState = "active" | "revoked" | "invalidated" | "erased";
@@ -202,6 +218,11 @@ export interface NoteRevisionRecord {
   readonly nextCheck?: string | null;
   readonly author?: string | null;
   readonly strategy?: string | null;
+  // Schema v4 fields:
+  readonly trustTier: TrustTier;
+  readonly level?: number;
+  readonly lang?: string | null;
+  readonly contentHash?: string;
 }
 
 /** Logical Record 4: Evidence edge (M1 required + Conditional in M1 only). */
@@ -389,6 +410,83 @@ export interface ConflictRecord {
   readonly proposals: readonly ConflictProposal[];
   readonly status: "open" | "resolved";
   readonly createdAt: number;
+}
+
+export type RawItemStatus = "new" | "clustered" | "consolidated" | "faded";
+export type RawPointerStatus = "unchecked" | "reachable" | "unreachable" | "not_applicable";
+export type RawSourceTrust = "user" | "command_receipt" | "external" | "imported";
+
+export interface RawItemRecord {
+  readonly rawId: string;
+  readonly projectNamespace: string;
+  readonly sourceKind: string;
+  readonly sourceTrust: RawSourceTrust;
+  readonly contentHash: string;
+  readonly evidencePointer: string;
+  readonly pointerStatus: RawPointerStatus;
+  readonly pointerCheckedAt: number | null;
+  readonly tags: readonly string[];
+  readonly status: RawItemStatus;
+  readonly createdAt: number;
+  readonly lastSeenAt: number;
+}
+
+export type NoteLinkKind = "derived_from" | "supersedes" | "merged_from" | "conflicts_with";
+
+export interface NoteLinkRecord {
+  readonly linkId: string;
+  readonly sourceRevisionId: string;
+  readonly targetRevisionId: string;
+  readonly kind: NoteLinkKind;
+  readonly createdAt: number;
+  readonly createdBy: string;
+}
+
+export interface NoteCorrectionRecord {
+  readonly correctionId: string;
+  readonly revisionId: string;
+  readonly field: string;
+  readonly originalText: string;
+  readonly correctedText: string;
+  readonly reason: string;
+  readonly correctedBy: string;
+  readonly correctedAt: number;
+  readonly protected: boolean;
+}
+
+export interface RecentCorrectionSummary {
+  readonly correctionId: string;
+  readonly revisionId: string;
+  readonly claimKey: string;
+  readonly field: string;
+  readonly correctedText: string;
+  readonly reason: string;
+  readonly correctedAt: number;
+}
+
+export interface ConsolidationRawTransition {
+  readonly rawId: string;
+  readonly from: RawItemStatus;
+  readonly to: RawItemStatus;
+}
+
+export interface ConsolidationWritesRecord {
+  readonly revisionIds: readonly string[];
+  readonly linkIds: readonly string[];
+  readonly rawTransitions: readonly ConsolidationRawTransition[];
+  readonly tiers?: Readonly<Record<string, "auto" | "proposal">>;
+  readonly autoWritten?: number;
+}
+
+export interface ConsolidationRunRecord {
+  readonly runId: string;
+  readonly projectNamespace: string;
+  readonly inputPackageHash: string;
+  readonly aiOutputHash: string | null;
+  readonly verificationJson: string;
+  readonly writesJson: string;
+  readonly createdAt: number;
+  readonly revertedAt: number | null;
 }
 
 /** C11 future-reader compatibility helper: absent M2 verificationMode reads as "unassessed". */

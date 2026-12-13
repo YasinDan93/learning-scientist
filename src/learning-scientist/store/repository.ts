@@ -1,8 +1,14 @@
+import { contentHash, normalizeTag } from "../core/content-hash.ts";
 import type { RevisionTrustEvaluation } from "../core/proof-tiers.ts";
+import { isTrustTier, isValidValidityTrustTierPair, type TrustTier } from "../core/trust-tier.ts";
 import {
   isArtifactSourceKind,
+  isNoteKind,
+  isNoteValidity,
   type CommitReceiptRecord,
   type ConflictRecord,
+  type ConsolidationRawTransition,
+  type ConsolidationRunRecord,
   type CoverageGap,
   type DeliveryReceiptRecord,
   type DurableScope,
@@ -14,11 +20,17 @@ import {
   type GrantRecord,
   type IngestedEventMeta,
   type LocalProbeRecord,
+  type NoteCorrectionRecord,
   type NoteKind,
+  type NoteLinkRecord,
   type NoteRevisionRecord,
+  type RecentCorrectionSummary,
   type NoteValidity,
   type PendingIntent,
   type PendingReplayStub,
+  type RawItemRecord,
+  type RawPointerStatus,
+  type RawSourceTrust,
   type RecallLevel,
   type RecallLifecycleRecord,
   type ReplayLocator,
@@ -102,6 +114,7 @@ export interface RevisionIndexEntry {
   readonly claimKey: string;
   readonly kind: NoteKind;
   readonly validity: NoteValidity;
+  readonly trustTier: TrustTier;
   readonly label: string;
   readonly tags: readonly string[];
   readonly applicability: string;
@@ -205,6 +218,7 @@ export interface RevisionProjection {
   readonly claimKey: string;
   readonly kind: NoteKind;
   readonly validity: NoteValidity;
+  readonly trustTier?: TrustTier;
   readonly sourceKind: SourceKind;
   readonly grantId: string;
   readonly grantGeneration: number;
@@ -341,6 +355,82 @@ export interface InvalidateEvidenceResult {
   readonly cacheGeneration: number;
 }
 
+export interface UpsertRawItemInput {
+  readonly rawId: string;
+  readonly projectNamespace: string;
+  readonly sourceKind: string;
+  readonly sourceTrust: RawSourceTrust;
+  readonly contentHash: string;
+  readonly evidencePointer: string;
+  readonly pointerStatus: RawPointerStatus;
+  readonly pointerCheckedAt: number | null;
+  readonly tags: readonly string[];
+  readonly maxOpenItems: number;
+  readonly nowMs: number;
+}
+
+export type UpsertRawItemResult =
+  | { readonly status: "ok"; readonly item: RawItemRecord; readonly deduplicated: boolean }
+  | { readonly status: "ledger_full" };
+
+export interface UpdateRawPointerInput {
+  readonly rawId: string;
+  readonly pointerStatus: RawPointerStatus;
+  readonly pointerCheckedAt: number;
+}
+
+export interface RecordConsolidationRunInput {
+  readonly run: ConsolidationRunRecord;
+  readonly links: readonly NoteLinkRecord[];
+  readonly rawTransitions: readonly ConsolidationRawTransition[];
+  readonly nowMs: number;
+}
+
+export type RecordConsolidationRunResult =
+  | { readonly status: "recorded"; readonly run: ConsolidationRunRecord }
+  | { readonly status: "already_recorded"; readonly run: ConsolidationRunRecord };
+
+export interface RawGuardExpectation {
+  readonly rawId: string;
+  readonly status: RawItemRecord["status"];
+}
+
+export interface BeginConsolidationRunInput {
+  readonly run: ConsolidationRunRecord;
+  readonly links: readonly NoteLinkRecord[];
+  readonly rawTransitions: readonly ConsolidationRawTransition[];
+  readonly guardRaw?: readonly RawGuardExpectation[];
+  readonly nowMs: number;
+}
+
+export type BeginConsolidationRunResult =
+  | { readonly status: "begun"; readonly run: ConsolidationRunRecord }
+  | { readonly status: "already_recorded"; readonly run: ConsolidationRunRecord }
+  | { readonly status: "raw_changed" };
+
+export type FinalizeConsolidationRunResult =
+  | { readonly status: "finalized"; readonly run: ConsolidationRunRecord }
+  | { readonly status: "not_found" }
+  | { readonly status: "not_pending"; readonly run: ConsolidationRunRecord };
+
+export interface ListConsolidationRunsOptions {
+  readonly limit?: number;
+  readonly sinceMs?: number;
+}
+
+export interface MarkConsolidationRunRevertedInput {
+  readonly projectNamespace: string;
+  readonly runId: string;
+  readonly revertedAt: number;
+  readonly restoreRawIds: readonly string[];
+  readonly nowMs: number;
+}
+
+export interface MarkConsolidationRunRevertedResult {
+  readonly status: "reverted" | "already_reverted" | "not_found";
+  readonly restoredRawIds: readonly string[];
+}
+
 /**
  * Storage-agnostic transactional contract shared by InMemoryScientistRepository
  * (synthetic benchmarks & reference equivalence) and SqliteScientistRepository
@@ -395,6 +485,7 @@ export interface ScientistRepository {
     readonly requiredDeliveryPurposes?: readonly GrantPurpose[];
     readonly destination?: string;
     readonly allowedScopes?: readonly DurableScope[];
+    readonly excludeSourceRef?: string;
     readonly nowMs: number;
   }): { readonly ok: true; readonly view: ReadViewHandle } | { readonly ok: false; readonly status: "denied" | "revoked" | "unavailable"; readonly reason: string };
   releaseReadView(pinId: string): void;
@@ -441,8 +532,120 @@ export interface ScientistRepository {
   listDeliveryReceipts(coords: WorkspaceCoordinates): readonly DeliveryReceiptRecord[];
   listOpenConflicts(coords: WorkspaceCoordinates): readonly ConflictRecord[];
 
+  // --- Raw ledger, consolidation runs, links & protected corrections (r11 N3 / N4) ---
+  upsertRawItem(input: UpsertRawItemInput): UpsertRawItemResult;
+  countOpenRawItems(projectNamespace: string): number;
+  listOpenRawItems(projectNamespace: string): readonly RawItemRecord[];
+  getRawItemsByIds(projectNamespace: string, rawIds: readonly string[]): readonly RawItemRecord[];
+  updateRawItemPointers(projectNamespace: string, updates: readonly UpdateRawPointerInput[]): void;
+  fadeExpiredRawItems(projectNamespace: string, cutoffMs: number, nowMs: number): number;
+  recordCorrection(correction: NoteCorrectionRecord): void;
+  listCorrections(revisionId: string): readonly NoteCorrectionRecord[];
+  listRecentCorrections(projectNamespace: string, limit: number): readonly RecentCorrectionSummary[];
+  listProtectedFieldsByRevisions(revisionIds: readonly string[]): ReadonlyMap<string, readonly string[]>;
+  listLinksBySourceRevisions(revisionIds: readonly string[]): ReadonlyMap<string, readonly NoteLinkRecord[]>;
+  listSupersedingRevisions(projectNamespace: string, targetRevisionId: string): readonly NoteRevisionRecord[];
+  getRevisionSummaries(revisionIds: readonly string[]): ReadonlyMap<string, string>;
+  getConsolidationRun(projectNamespace: string, runId: string): ConsolidationRunRecord | null;
+  listConsolidationRuns(
+    projectNamespace: string,
+    options?: ListConsolidationRunsOptions,
+  ): readonly ConsolidationRunRecord[];
+  recordConsolidationRun(input: RecordConsolidationRunInput): RecordConsolidationRunResult;
+  beginConsolidationRun(input: BeginConsolidationRunInput): BeginConsolidationRunResult;
+  finalizeConsolidationRun(
+    projectNamespace: string,
+    runId: string,
+    writesJson: string,
+  ): FinalizeConsolidationRunResult;
+  listPendingConsolidationRuns(projectNamespace: string): readonly ConsolidationRunRecord[];
+  markConsolidationRunReverted(
+    input: MarkConsolidationRunRevertedInput,
+  ): MarkConsolidationRunRevertedResult;
+
   // --- Lifecycle ---
   close(): void;
+}
+
+export function hasPendingConsolidationPlan(writesJson: string): boolean {
+  try {
+    const parsed = JSON.parse(writesJson) as { pendingPlan?: unknown };
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return false;
+    }
+    const pp = parsed.pendingPlan as Record<string, unknown> | undefined;
+    return (
+      typeof pp === "object" &&
+      pp !== null &&
+      !Array.isArray(pp) &&
+      typeof pp.commitId === "string" &&
+      typeof pp.settlePayloadDigest === "string" &&
+      Array.isArray(pp.events) &&
+      Array.isArray(pp.newRevisions) &&
+      Array.isArray(pp.newLifecycles) &&
+      Array.isArray(pp.newEvidenceEdges) &&
+      typeof pp.nowMs === "number" &&
+      Number.isFinite(pp.nowMs)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function hasAnyPendingPlanKey(writesJson: string): boolean {
+  try {
+    const parsed = JSON.parse(writesJson) as { pendingPlan?: unknown };
+    return (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      "pendingPlan" in parsed
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function assertValidFinalizedWritesJson(writesJson: string): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(writesJson);
+  } catch {
+    throw new Error("consolidation.finalize_requires_json_object");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("consolidation.finalize_requires_json_object");
+  }
+  if ((parsed as { pendingPlan?: unknown }).pendingPlan !== undefined) {
+    throw new Error("consolidation.finalize_must_clear_pending_plan");
+  }
+}
+
+const RAW_SOURCE_TRUST_RANK: Readonly<Record<RawSourceTrust, number>> = {
+  external: 0,
+  imported: 0,
+  command_receipt: 1,
+  user: 2,
+};
+
+export function selectLowerRawSourceTrust(a: RawSourceTrust, b: RawSourceTrust): RawSourceTrust {
+  return RAW_SOURCE_TRUST_RANK[a] <= RAW_SOURCE_TRUST_RANK[b] ? a : b;
+}
+
+export function mergeNormalizedRawTags(
+  a: readonly string[],
+  b: readonly string[],
+): string[] {
+  const unique = new Set<string>();
+  for (const t of a) {
+    const norm = normalizeTag(t);
+    if (norm !== null) unique.add(norm);
+  }
+  for (const t of b) {
+    const norm = normalizeTag(t);
+    if (norm !== null) unique.add(norm);
+  }
+  return [...unique].sort();
 }
 
 export function validateGrantRecord(
@@ -731,5 +934,58 @@ export function evaluateWorktreeArtifactApplicability(
   }
 
   return { dependencyInvalidated: false, invalidationReason: null };
+}
+
+export interface NormalizedRevisionStorageFields {
+  readonly level: number;
+  readonly lang: string | null;
+  readonly contentHash: string;
+}
+
+/**
+ * Validates NoteRevisionRecord v4 write invariants and computes its repository-owned contentHash.
+ * Throws on any invalid kind, validity, trustTier, (validity, trustTier) pair, level, or lang.
+ */
+export function validateAndNormalizeRevisionForStorage(
+  rev: NoteRevisionRecord,
+): NormalizedRevisionStorageFields {
+  if (!isNoteKind(rev.kind)) {
+    throw new Error(`revision.invalid_kind:${String(rev.kind)}`);
+  }
+  if (!isNoteValidity(rev.validity)) {
+    throw new Error(`revision.invalid_validity:${String(rev.validity)}`);
+  }
+  if (!isTrustTier(rev.trustTier)) {
+    throw new Error(`revision.invalid_trust_tier:${String(rev.trustTier)}`);
+  }
+  if (!isValidValidityTrustTierPair(rev.validity, rev.trustTier)) {
+    throw new Error(
+      `revision.invalid_validity_trust_tier_pair:${rev.validity}:${rev.trustTier}`,
+    );
+  }
+  const level = rev.level === undefined ? 0 : rev.level;
+  if (typeof level !== "number" || !Number.isInteger(level) || level < 0) {
+    throw new Error(`revision.invalid_level:${String(rev.level)}`);
+  }
+  const lang = rev.lang === undefined ? null : rev.lang;
+  if (lang !== null && typeof lang !== "string") {
+    throw new Error("revision.invalid_lang");
+  }
+  const computedHash = contentHash({
+    kind: rev.kind,
+    claimKey: rev.claimKey,
+    label: rev.effectiveContent.label,
+    summary: rev.effectiveContent.summary,
+    conditions: rev.effectiveContent.conditions,
+    detail: rev.effectiveContent.detail,
+    tags: rev.effectiveContent.tags,
+    applicability: rev.applicability,
+    counterexample: rev.counterexample ?? null,
+    exceptionText: rev.exceptionText ?? null,
+    nextCheck: rev.nextCheck ?? null,
+    level,
+    evidencePointer: rev.provenance.sourceRef,
+  });
+  return { level, lang, contentHash: computedHash };
 }
 

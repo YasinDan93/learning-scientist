@@ -111,11 +111,13 @@ describe("r11 O1.9 internal tests", () => {
     const recalled = call("ls_recall", { query: "release checklist merge" });
     const sc = recalled.structuredContent;
     expect(recalled.isError).toBe(false);
-    expect(Object.keys(sc).sort()).toEqual(["context", "contextBytes", "deliveryId", "status"]);
+    expect(Object.keys(sc).sort()).toEqual(["context", "contextBytes", "deliveryId", "status", "tagTable"]);
     expect(sc.status).toBe("injected");
     expect(typeof sc.deliveryId).toBe("string");
     expect(typeof sc.context).toBe("string");
-    expect(recalled.content).toEqual([{ type: "text", text: sc.context as string }]);
+    expect(recalled.content[0]).toEqual({ type: "text", text: sc.context as string });
+    expect(recalled.content.length).toBe(2);
+    expect(recalled.content[1]!.text).toContain("Tag table");
     expect(sc.contextBytes).toBe(Buffer.byteLength(sc.context as string, "utf8"));
     expect(sc.context as string).toContain("Always run lint and unit tests before merging.");
 
@@ -128,7 +130,7 @@ describe("r11 O1.9 internal tests", () => {
     expect(prop.structuredContent.status).toBe("proposed");
     const propRecall = call("ls_recall", { query: "deploy tag" });
     const psc = propRecall.structuredContent;
-    expect(Object.keys(psc).sort()).toEqual(["context", "contextBytes", "deliveryId", "status"]);
+    expect(Object.keys(psc).sort()).toEqual(["context", "contextBytes", "deliveryId", "status", "tagTable"]);
     expect(psc.context).toBe(propRecall.content[0]!.text);
     expect(psc.context as string).toContain("Tag every release build.");
     expect(psc.context as string).toContain("PROPOSED / UNVERIFIED");
@@ -149,7 +151,7 @@ describe("r11 O1.9 internal tests", () => {
       expect(r.content).toEqual([{ type: "text", text: "" }]);
     }
 
-    // 2. Authorized workspace with unmatched query -> no_context
+    // 2. Authorized workspace with unmatched query -> no_context with tagTable only (no note body)
     {
       const sb = makeSandbox("02-nocontext");
       expect(
@@ -171,13 +173,16 @@ describe("r11 O1.9 internal tests", () => {
 
       const call = sb.openClient();
       const miss = call("ls_recall", { query: "completely unrelated zephyr topic" });
-      expect(miss.structuredContent).toEqual({
-        status: "no_context",
-        deliveryId: null,
-        contextBytes: 0,
-      });
+      expect(miss.structuredContent.status).toBe("no_context");
+      expect(miss.structuredContent.deliveryId).toBeNull();
+      expect(miss.structuredContent.contextBytes).toBe(0);
       expect("context" in miss.structuredContent).toBe(false);
-      expect(miss.content).toEqual([{ type: "text", text: "" }]);
+      expect("fallback" in miss.structuredContent).toBe(false);
+      expect(Array.isArray(miss.structuredContent.tagTable)).toBe(true);
+      expect(miss.content[0]).toEqual({ type: "text", text: "" });
+      expect(miss.content.length).toBe(2);
+      expect(miss.content[1]!.text).toContain("Tag table");
+      expect(JSON.stringify(miss)).not.toContain("Run lint before merge.");
 
       // 3. Tiny contextBudgetBytes -> context_too_large or context_budget_exceeded without context key
       const tinyCfg = join(sb.root, "tiny-mcp.json");

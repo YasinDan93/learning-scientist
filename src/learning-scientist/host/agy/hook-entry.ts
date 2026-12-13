@@ -40,6 +40,7 @@ export interface AgyHookConfig {
   readonly agyDataDir: string;
   readonly stateDir: string;
   readonly contextBudgetBytes?: number;
+  readonly tagTable?: boolean;
   readonly auditLog?: string;
   readonly storageRoot?: string;
 }
@@ -97,6 +98,7 @@ const ALLOWED_CONFIG_KEYS = new Set<string>([
   "agyDataDir",
   "stateDir",
   "contextBudgetBytes",
+  "tagTable",
   "auditLog",
   "storageRoot",
 ]);
@@ -309,6 +311,15 @@ export function loadAgyHookConfig(
       contextBudgetBytes = rawBudget;
     }
 
+    // C-2: optional tagTable.
+    let tagTable: boolean | undefined;
+    if (Object.prototype.hasOwnProperty.call(parsed, "tagTable")) {
+      if (typeof parsed.tagTable !== "boolean") {
+        return configInvalid();
+      }
+      tagTable = parsed.tagTable;
+    }
+
     // C-2: optional auditLog.
     let auditLog: string | undefined;
     let checkedAudit: { readonly real: string; readonly anchored: string } | null = null;
@@ -378,6 +389,7 @@ export function loadAgyHookConfig(
       agyDataDir: parsed.agyDataDir as string,
       stateDir: parsed.stateDir as string,
       ...(contextBudgetBytes !== undefined ? { contextBudgetBytes } : {}),
+      ...(tagTable !== undefined ? { tagTable } : {}),
       ...(auditLog !== undefined ? { auditLog } : {}),
       ...(storageRoot !== undefined ? { storageRoot } : {}),
     };
@@ -534,6 +546,7 @@ export function runAgyHookEntry(input: AgyHookEntryInput): AgyHookEntryResult {
           ...(config.contextBudgetBytes !== undefined
             ? { contextBudgetBytes: config.contextBudgetBytes }
             : {}),
+          ...(config.tagTable !== undefined ? { tagTable: config.tagTable } : {}),
           workspaceObservation: input.workspaceObservation,
           now: () => nowMs,
         });

@@ -558,8 +558,8 @@ describe("r11 O1.3 internal tests", () => {
     }
   });
 
-  test.skipIf(process.platform === "win32")("O13-INT-06 S-8 reports schema v1/v2 as notebook_schema_outdated (doctor: schema_outdated) and v0/v4+ as unavailable", () => {
-    for (const ver of [1, 2, 0, 4] as const) {
+  test.skipIf(process.platform === "win32")("O13-INT-06 S-8 reports schema v1/v2 as notebook_schema_outdated (doctor: schema_outdated) and v0/v5+ as unavailable", () => {
+    for (const ver of [1, 2, 0, 5] as const) {
       const sb = makeSandbox(`06-v${ver}`);
       expect(
         runCli(

@@ -19,6 +19,7 @@ import {
   type GrantRecord,
   type NoteKind,
   type NoteRevisionRecord,
+  type TrustTier,
   type RecallLifecycleRecord,
   type SourceKind,
   type WorkspaceCoordinates,
@@ -186,6 +187,9 @@ export function makeRevision(input: {
   readonly tags: readonly string[];
   readonly applicability?: string;
   readonly validity?: NoteRevisionRecord["validity"];
+  readonly trustTier?: TrustTier;
+  readonly level?: number;
+  readonly lang?: string | null;
   readonly sourceKind?: SourceKind;
   readonly sourceRef?: string;
   readonly originatingTaskId?: string;
@@ -214,6 +218,11 @@ export function makeRevision(input: {
     },
     applicability: input.applicability ?? "project-default",
     validity: input.validity ?? "supported_in_context",
+    trustTier:
+      input.trustTier ??
+      ((input.validity ?? "supported_in_context") === "proposed" ? "proposal" : "confirmed"),
+    ...(input.level !== undefined ? { level: input.level } : {}),
+    ...(input.lang !== undefined ? { lang: input.lang } : {}),
     provenance: {
       sourceKind: input.sourceKind ?? "chat",
       sourceRef: input.sourceRef ?? "chat:turn-0",

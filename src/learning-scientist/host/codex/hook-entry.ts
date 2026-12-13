@@ -39,6 +39,7 @@ export interface CodexHookConfig {
   readonly codexHome: string;
   readonly codexVersion: string;
   readonly contextBudgetBytes?: number;
+  readonly tagTable?: boolean;
   readonly auditLog?: string;
   readonly storageRoot?: string;
 }
@@ -91,6 +92,7 @@ const ALLOWED_CONFIG_KEYS = new Set<string>([
   "codexHome",
   "codexVersion",
   "contextBudgetBytes",
+  "tagTable",
   "auditLog",
   "storageRoot",
 ]);
@@ -248,6 +250,14 @@ export function loadCodexHookConfig(
       contextBudgetBytes = rawBudget;
     }
 
+    let tagTable: boolean | undefined;
+    if (Object.prototype.hasOwnProperty.call(parsed, "tagTable")) {
+      if (typeof parsed.tagTable !== "boolean") {
+        return configInvalid();
+      }
+      tagTable = parsed.tagTable;
+    }
+
     let auditLog: string | undefined;
     let realAuditLog: string | null = null;
     if (Object.prototype.hasOwnProperty.call(parsed, "auditLog")) {
@@ -301,6 +311,7 @@ export function loadCodexHookConfig(
       codexHome: rawCodexHome,
       codexVersion: rawVersion,
       ...(contextBudgetBytes !== undefined ? { contextBudgetBytes } : {}),
+      ...(tagTable !== undefined ? { tagTable } : {}),
       ...(auditLog !== undefined ? { auditLog } : {}),
       ...(storageRoot !== undefined ? { storageRoot } : {}),
     };
@@ -434,6 +445,7 @@ export function runCodexHookEntry(input: CodexHookEntryInput): CodexHookEntryRes
         ...(config.contextBudgetBytes !== undefined
           ? { contextBudgetBytes: config.contextBudgetBytes }
           : {}),
+        ...(config.tagTable !== undefined ? { tagTable: config.tagTable } : {}),
         workspaceObservation: input.workspaceObservation,
         now: () => nowMs,
       });
@@ -487,6 +499,7 @@ export function runCodexHookEntry(input: CodexHookEntryInput): CodexHookEntryRes
         ...(config.contextBudgetBytes !== undefined
           ? { contextBudgetBytes: config.contextBudgetBytes }
           : {}),
+        ...(config.tagTable !== undefined ? { tagTable: config.tagTable } : {}),
         workspaceObservation: input.workspaceObservation,
         now: () => nowMs,
       });

@@ -40,7 +40,7 @@ export function snapshotActiveRateRules(
     const rev = repo.getRevision(revId);
     const lc = repo.getLifecycle(revId);
     if (!rev || !lc || lc.retentionState !== "active") continue;
-    if (rev.validity !== "supported_in_context") continue;
+    if (rev.validity !== "supported_in_context" || rev.trustTier !== "confirmed") continue;
     if (!rev.claimKey.startsWith("rate:")) continue;
     if (rev.claimKey.includes("#alt:") || rev.claimKey.includes("#contradiction:")) continue;
     const prev = latestByClaim.get(rev.claimKey);
@@ -110,7 +110,7 @@ export function inheritRestatedFlags(
       const rev = repo.getRevision(revId);
       const lc = repo.getLifecycle(revId);
       if (!rev || !lc || lc.retentionState !== "active") continue;
-      if (rev.projectNamespace !== projectNamespace || rev.validity !== "supported_in_context") continue;
+      if (rev.projectNamespace !== projectNamespace || rev.validity !== "supported_in_context" || rev.trustTier !== "confirmed") continue;
       if (!rev.claimKey.startsWith("rate:")) continue;
 
       const parentId = rev.parentRevisionId ?? rev.supersededTargetRevisionId;

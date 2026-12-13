@@ -987,7 +987,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
     return commandError("install", mcpPlan.error);
   }
 
-  // I-3: Hook config exact key set (no contextBudgetBytes, no storageRoot).
+  // I-3: Hook config exact key set (no contextBudgetBytes, no storageRoot); new installs enable tagTable.
   const codexHome = input.host === "codex" ? resolveCodexHome(input.env, userHome) : undefined;
   const agyStateDir = input.host === "agy" ? agyStateDirFor(lsHome, ns) : undefined;
   let hookConfig: Record<string, unknown>;
@@ -998,6 +998,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
       authenticatedPrincipal: principal,
       claudeCodeVersion: hostVersion,
       auditLog,
+      tagTable: true,
     };
   } else if (input.host === "codex") {
     hookConfig = {
@@ -1007,6 +1008,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
       codexHome: codexHome!,
       codexVersion: hostVersion,
       auditLog,
+      tagTable: true,
     };
   } else {
     hookConfig = {
@@ -1017,6 +1019,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
       agyDataDir: agyDataDir!,
       stateDir: agyStateDir!,
       auditLog,
+      tagTable: true,
     };
   }
 

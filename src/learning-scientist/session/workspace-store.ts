@@ -14,6 +14,7 @@ import {
 } from "../store/sqlite-compat.ts";
 import {
   CURRENT_SQLITE_SCHEMA_VERSION,
+  OLDEST_MIGRATABLE_SQLITE_SCHEMA_VERSION,
   SqliteScientistRepository,
 } from "../store/sqlite-repository.ts";
 import type {
@@ -95,11 +96,34 @@ export function inspectWorkspaceNotebook(
     const mismatchPrefix = "sqlite.read_only_schema_mismatch:";
     if (reason.startsWith(mismatchPrefix)) {
       const version = Number(reason.slice(mismatchPrefix.length));
-      if (Number.isInteger(version) && version >= 1 && version < CURRENT_SQLITE_SCHEMA_VERSION) {
+      if (
+        Number.isInteger(version) &&
+        version >= 1 &&
+        version < OLDEST_MIGRATABLE_SQLITE_SCHEMA_VERSION
+      ) {
         return { status: "unavailable", projectNamespace, reason: "notebook_schema_outdated" };
       }
+      if (
+        Number.isInteger(version) &&
+        version >= OLDEST_MIGRATABLE_SQLITE_SCHEMA_VERSION &&
+        version < CURRENT_SQLITE_SCHEMA_VERSION
+      ) {
+        if (walFramesWithoutIndex(dbPath)) {
+          return { status: "unavailable", projectNamespace, reason: "sqlite.wal_index_missing" };
+        }
+        try {
+          const migrator = new SqliteScientistRepository({ dbPath });
+          migrator.close();
+          repo = new SqliteScientistRepository({ dbPath, readOnly: true });
+        } catch {
+          return { status: "unavailable", projectNamespace, reason: "storage_unavailable" };
+        }
+      } else {
+        return { status: "unavailable", projectNamespace, reason };
+      }
+    } else {
+      return { status: "unavailable", projectNamespace, reason };
     }
-    return { status: "unavailable", projectNamespace, reason };
   }
 
   try {
@@ -163,7 +187,11 @@ export function workspaceNotebookSchemaOutdated(dbPath: string): boolean {
       .get() as { readonly v?: unknown } | null;
     const version =
       typeof row?.v === "number" ? row.v : typeof row?.v === "bigint" ? Number(row.v) : 0;
-    return Number.isInteger(version) && version >= 1 && version < CURRENT_SQLITE_SCHEMA_VERSION;
+    return (
+      Number.isInteger(version) &&
+      version >= 1 &&
+      version < OLDEST_MIGRATABLE_SQLITE_SCHEMA_VERSION
+    );
   } catch {
     return false;
   } finally {
@@ -543,7 +571,7 @@ export function isRestatementOfPrior(
   priorRev: NoteRevisionRecord | null,
   priorRule: StructuredWorkedRule | null,
 ): boolean {
-  if (!priorRev || priorRev.validity !== "supported_in_context" || !priorRule || priorRule.rate === undefined) {
+  if (!priorRev || priorRev.validity !== "supported_in_context" || priorRev.trustTier !== "confirmed" || !priorRule || priorRule.rate === undefined) {
     return false;
   }
   if (Math.abs(priorRule.rate - rate.rate) >= 1e-9) return false;
@@ -590,7 +618,7 @@ export function isIndependentConflictWithPrior(
   priorRev: NoteRevisionRecord | null,
   priorRule: StructuredWorkedRule | null,
 ): boolean {
-  if (!priorRev || priorRev.validity !== "supported_in_context" || !priorRule || priorRule.rate === undefined) {
+  if (!priorRev || priorRev.validity !== "supported_in_context" || priorRev.trustTier !== "confirmed" || !priorRule || priorRule.rate === undefined) {
     return false;
   }
   if (Math.abs(priorRule.rate - rate.rate) < 1e-9) return false;

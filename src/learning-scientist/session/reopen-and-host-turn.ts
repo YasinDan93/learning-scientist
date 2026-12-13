@@ -1,10 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { neutralizeNoticeLines } from "../core/injection-safety.ts";
+import type { TagCatalogueEntry } from "../core/tag-catalogue.ts";
 import {
   EvidenceReopeningEngine,
   type PublicEvidenceSource,
   type PublicOpenBlocker,
 } from "../policies/reopening.ts";
-import { syncCanonicalSha256, type WorkspaceObservation } from "../store/types.ts";
+import {
+  syncCanonicalSha256,
+  type DurableScope,
+  type RecallLevel,
+  type WorkspaceObservation,
+} from "../store/types.ts";
 import { listReviewNeededLines } from "./cross-script-review.ts";
 import {
   demoteCautionedOptionalNotes,
@@ -87,9 +94,11 @@ export function runKernelBackedHostTurn(input: {
   readonly workspace: string;
   readonly latest: string;
   readonly tags?: readonly string[];
+  readonly read?: { readonly claimKey: string; readonly scope?: DurableScope; readonly level: RecallLevel };
   readonly turnId?: string;
   readonly deliveryId?: string;
   readonly budgetBytes?: number;
+  readonly includeTagCatalogue?: boolean;
   readonly principal?: string;
   readonly workspaceObservation?: WorkspaceObservation;
   readonly nowMs?: number;
@@ -103,6 +112,9 @@ export function runKernelBackedHostTurn(input: {
   readonly packetId?: string;
   readonly renderedBytes?: number;
   readonly bodyDigest?: string;
+  readonly readStatus?: "delivered" | "limited" | "unavailable";
+  readonly readRevisionId?: string | null;
+  readonly tagCatalogue?: readonly TagCatalogueEntry[];
   readonly reason?: string;
 } {
   const opened = openAuthorizedWorkspaceKernelReadOnly(input.workspace, {
@@ -179,7 +191,9 @@ export function runKernelBackedHostTurn(input: {
       deliveryId: input.deliveryId,
       latest: input.latest,
       tags: input.tags ?? [],
+      ...(input.read !== undefined ? { read: input.read } : {}),
       budgetBytes: compileBudgetBytes,
+      ...(input.includeTagCatalogue === true ? { includeTagCatalogue: true } : {}),
       usage: "unknown",
       transformSent: (sent, payload, entryMeta) => {
         phase1cCapacityExceeded = false;
@@ -346,7 +360,12 @@ export function runKernelBackedHostTurn(input: {
           }
         }
 
-        return finalizeStructuredHostSent(assembled.combined);
+        const safeCombined = assembled.combined.map((entry) =>
+          entry.meta.kind === "latest"
+            ? entry
+            : { ...entry, text: neutralizeNoticeLines(entry.text) },
+        );
+        return finalizeStructuredHostSent(safeCombined);
       },
     });
     if (phase1cCapacityExceeded) {
@@ -393,6 +412,88 @@ export function runKernelBackedHostTurn(input: {
       packetId: res.packetId,
       renderedBytes: res.observation.renderedBytes,
       bodyDigest: res.observation.bodyDigest,
+      ...(res.readStatus !== undefined ? { readStatus: res.readStatus } : {}),
+      ...(res.readRevisionId !== undefined ? { readRevisionId: res.readRevisionId } : {}),
+      ...(res.tagCatalogue !== undefined ? { tagCatalogue: res.tagCatalogue } : {}),
+    };
+  } finally {
+    handle.close();
+  }
+}
+
+export type ListWorkspaceTagCatalogueResult =
+  | {
+      readonly status: "ok";
+      readonly snapshotRevision: number;
+      readonly tagCatalogue: readonly TagCatalogueEntry[];
+    }
+  | {
+      readonly status: "blank" | "revoked" | "principal_mismatch" | "unavailable";
+      readonly reason?: string;
+    };
+
+/**
+ * Read-only workspace wrapper around ScientistKernel.listTagCatalogue.
+ * Enforces identical grant, principal, and visibility checks as runKernelBackedHostTurn without writing.
+ */
+export function listWorkspaceTagCatalogue(input: {
+  readonly workspace: string;
+  readonly principal: string;
+  readonly workspaceObservation?: WorkspaceObservation;
+  readonly nowMs?: number;
+}): ListWorkspaceTagCatalogueResult {
+  const nowMs = input.nowMs ?? Date.now();
+  const opened = openAuthorizedWorkspaceKernelReadOnly(input.workspace, {
+    observation: input.workspaceObservation,
+    nowMs,
+  });
+  if (opened.status === "blank") {
+    return { status: "blank" };
+  }
+  if (opened.status === "unavailable") {
+    return { status: "unavailable", reason: opened.reason };
+  }
+  if (opened.status === "revoked") {
+    return opened.grantPrincipal !== input.principal
+      ? { status: "principal_mismatch" }
+      : { status: "revoked", reason: opened.reason };
+  }
+  const handle = opened.handle;
+  try {
+    const grantRec = handle.repo.getGrant(handle.grant.grantId);
+    if (!grantRec) {
+      return { status: "blank" };
+    }
+    if (grantRec.principal !== input.principal) {
+      return { status: "principal_mismatch" };
+    }
+    if (
+      grantRec.state !== "active" ||
+      grantRec.generation !== handle.grant.generation ||
+      !handle.repo.isSourceGrantActive(grantRec.grantId, grantRec.generation, nowMs, {
+        projectNamespace: handle.projectNamespace,
+      })
+    ) {
+      return { status: "revoked", reason: "grant_revoked" };
+    }
+    const listed = handle.kernel.listTagCatalogue({
+      coords: handle.coords,
+      principal: grantRec.principal,
+      grantId: grantRec.grantId,
+      destination: grantRec.destination,
+      requiredPurposes: ["host_compose"],
+      nowMs,
+    });
+    if (listed.status !== "ok") {
+      if (listed.status === "revoked") {
+        return { status: "revoked", reason: listed.reason };
+      }
+      return { status: "unavailable", reason: listed.reason };
+    }
+    return {
+      status: "ok",
+      snapshotRevision: listed.snapshotRevision,
+      tagCatalogue: listed.tagCatalogue,
     };
   } finally {
     handle.close();

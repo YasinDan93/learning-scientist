@@ -258,8 +258,8 @@ export function validateSupersessionPreConflict(
         }
         if (inKind === "open_question_or_proposal") {
           const isProposalRejection =
-            targetKind === "open_question_or_proposal" &&
-            target.validity === "proposed" &&
+            (targetKind === "open_question_or_proposal" || targetKind === null) &&
+            (target.validity === "proposed" || target.trustTier === "auto") &&
             incoming.validity === "superseded";
           if (!isProposalRejection) {
             return { ok: false, status: "denied", reason: "out_of_scope_supersession" };

@@ -10,6 +10,7 @@ import type {
   WorkspaceCoordinates,
 } from "../store/types.ts";
 import { isArtifactSourceKind } from "../store/types.ts";
+import type { TrustTier } from "./trust-tier.ts";
 import {
   inferLegacyEntryKindFromNoteKind,
   MEMORY_ENTRY_META_PREFIX,
@@ -103,6 +104,7 @@ export interface RevisionTrustMetadata {
   readonly claimKey: string;
   readonly kind: NoteKind;
   readonly validity: NoteValidity;
+  readonly trustTier?: TrustTier;
   readonly sourceKind: SourceKind;
   readonly grantId: string;
   readonly grantGeneration: number;
@@ -185,6 +187,7 @@ function toRevisionTrustMetadata(revision: NoteRevisionRecord): RevisionTrustMet
     claimKey: revision.claimKey,
     kind: revision.kind,
     validity: revision.validity,
+    trustTier: revision.trustTier,
     sourceKind: revision.provenance.sourceKind,
     grantId: revision.grantId,
     grantGeneration: revision.grantGeneration,
@@ -424,6 +427,25 @@ export function evaluateRevisionTrustFromMetadata(
   const { meta } = input;
   const parsed = meta.parsedHeader;
   const artifactBound = hasValidArtifactBinding(input);
+
+  // Authority gate (r11 N4): trust_tier="auto" with supported_in_context is ALWAYS downgraded as unconfirmed.
+  if (meta.trustTier === "auto" && meta.validity === "supported_in_context") {
+    const entryKind =
+      parsed.kind === "valid"
+        ? parsed.header.entryKind
+        : inferLegacyEntryKindFromNoteKind(meta.kind);
+    return {
+      isLegacyRecord: false,
+      isMalformedNewRecord: parsed.kind === "malformed",
+      entryKind,
+      proofTier: "unverified",
+      effectiveValidity: "proposed",
+      demoted: true,
+      demotionReason: "auto_tier_not_confirmed",
+      verifiedReceiptIds: [],
+      verifiedTrialIds: [],
+    };
+  }
 
   // Branch 1: True legacy record (zero header/meta marker).
   if (parsed.kind === "absent") {

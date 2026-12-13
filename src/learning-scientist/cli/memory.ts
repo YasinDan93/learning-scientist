@@ -97,15 +97,28 @@ export interface HistoryCommandInput extends MemoryCommandBaseInput {
   readonly limit: number;
 }
 
-type MemoryActionName =
+export type MemoryActionName =
   | "remember"
   | "revoke"
   | "proposals.list"
   | "proposals.confirm"
   | "proposals.reject"
-  | "history";
+  | "history"
+  | "review"
+  | "review.confirm"
+  | "review.reject"
+  | "review.correct"
+  | "review.undo";
 
-type AuditActionName = "remember" | "revoke" | "proposals.confirm" | "proposals.reject";
+export type AuditActionName =
+  | "remember"
+  | "revoke"
+  | "proposals.confirm"
+  | "proposals.reject"
+  | "review.confirm"
+  | "review.reject"
+  | "review.correct"
+  | "review.undo";
 
 type AuditOutcome = "agent_environment" | "no_terminal" | "declined" | "applied" | "failed";
 
@@ -138,11 +151,11 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function compareCodeUnit(a: string, b: string): number {
+export function compareCodeUnit(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function hasUnsafeChar(value: string): boolean {
+export function hasUnsafeChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
     if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
@@ -175,7 +188,7 @@ export function escapeTerminalControls(text: string): string {
   return last === 0 ? text : out + text.slice(last);
 }
 
-function formatJsonStdout(obj: Record<string, unknown>): string {
+export function formatJsonStdout(obj: Record<string, unknown>): string {
   return escapeTerminalControls(`${JSON.stringify(obj, null, 2)}\n`);
 }
 
@@ -183,7 +196,7 @@ function formatCompactJsonLine(obj: Record<string, unknown>): string {
   return escapeTerminalControls(`${JSON.stringify(obj)}\n`);
 }
 
-function rejectResult(
+export function rejectResult(
   action: MemoryActionName,
   error: string,
   extra: Record<string, unknown> = {},
@@ -196,7 +209,7 @@ function rejectResult(
   };
 }
 
-function validateWorkspace(raw: string): string | null {
+export function validateWorkspace(raw: string): string | null {
   if (typeof raw !== "string" || raw.length === 0 || hasUnsafeChar(raw) || !isAbsolute(raw)) {
     return null;
   }
@@ -211,7 +224,7 @@ function validateWorkspace(raw: string): string | null {
   }
 }
 
-function validatePrincipal(raw: string): string | null {
+export function validatePrincipal(raw: string): string | null {
   if (
     typeof raw !== "string" ||
     raw.length < 1 ||
@@ -224,7 +237,7 @@ function validatePrincipal(raw: string): string | null {
   return raw;
 }
 
-function validateIdentifier(raw: string): string | null {
+export function validateIdentifier(raw: string): string | null {
   if (
     typeof raw !== "string" ||
     raw.length < 1 ||
@@ -238,7 +251,7 @@ function validateIdentifier(raw: string): string | null {
   return raw;
 }
 
-function validateTrimmedText(raw: string, maxLen: number): string | null {
+export function validateTrimmedText(raw: string, maxLen: number): string | null {
   if (
     typeof raw !== "string" ||
     raw.length < 1 ||
@@ -251,7 +264,7 @@ function validateTrimmedText(raw: string, maxLen: number): string | null {
   return raw;
 }
 
-function validateTags(raw: string | undefined): readonly string[] | null {
+export function validateTags(raw: string | undefined): readonly string[] | null {
   if (raw === undefined) {
     return [];
   }
@@ -283,7 +296,7 @@ function validateTags(raw: string | undefined): readonly string[] | null {
 
 // ---- G-1, G-7, G-8 helpers --------------------------------------------------------------------
 
-function resolveStorageContext(input: MemoryCommandBaseInput): {
+export function resolveStorageContext(input: MemoryCommandBaseInput): {
   readonly lsHome: string;
   readonly forbiddenRoots: readonly string[];
   readonly nowMs: number;
@@ -298,7 +311,7 @@ function resolveStorageContext(input: MemoryCommandBaseInput): {
   return { lsHome, forbiddenRoots, nowMs };
 }
 
-function makeCliEventId(name: string): string {
+export function makeCliEventId(name: string): string {
   return `cli-${name}-${randomBytes(12).toString("hex")}`;
 }
 
@@ -314,7 +327,7 @@ function detectAgentMarkers(env: Readonly<Record<string, string | undefined>>): 
   return hits;
 }
 
-function writeCliAuditRecord(
+export function writeCliAuditRecord(
   trustedRoot: string | null,
   ns: string,
   record: CliAuditRecord,
@@ -403,7 +416,7 @@ function promptFieldLine(label: string, value: unknown): string {
   return `  ${label}: ${escapeTerminalControls(JSON.stringify(value))}`;
 }
 
-function buildConfirmationPrompt(
+export function buildConfirmationPrompt(
   action: AuditActionName,
   fields: ReadonlyArray<readonly [string, unknown]>,
   noteLine?: string,
@@ -420,7 +433,7 @@ function buildConfirmationPrompt(
   return lines.join("\n");
 }
 
-function runConfirmationGate(input: {
+export function runConfirmationGate(input: {
   readonly action: AuditActionName;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly confirm?: ConfirmFn;

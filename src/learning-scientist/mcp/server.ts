@@ -17,7 +17,7 @@ import {
 } from "./tools.ts";
 
 export const SERVER_NAME = "learning-scientist-mcp";
-export const SERVER_VERSION = "0.1.3";
+export const SERVER_VERSION = "0.2.0";
 export const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 export const SUPPORTED_PROTOCOL_VERSIONS = [
   "2025-11-25",
@@ -28,7 +28,7 @@ export const SUPPORTED_PROTOCOL_VERSIONS = [
 
 const SUPPORTED_VERSION_SET = new Set<string>(SUPPORTED_PROTOCOL_VERSIONS);
 const SERVER_INSTRUCTIONS =
-  "Call ls_recall at task start, ls_status for checkpoints, ls_inspect for note trust, and ls_propose for unverified proposals.";
+  "Call ls_recall at task start (it ends with a tag table; if nothing relevant came back, call it again with tags picked from the table), ls_status for checkpoints, ls_inspect for note trust, and ls_propose for unverified proposals.";
 
 export type LearningMcpServerState = "ready" | "config_invalid" | "workspace_not_bound";
 

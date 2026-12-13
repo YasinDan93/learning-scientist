@@ -1,6 +1,7 @@
 import type { ProjectId } from "./ids.ts";
 
-export const MAX_CONTEXT_BYTES = 2_400;
+export const MAX_CONTEXT_BYTES = 65_536;
+export const DEFAULT_CONTEXT_BYTES = 16_384;
 
 export interface DeliveryItem {
   readonly id: string;

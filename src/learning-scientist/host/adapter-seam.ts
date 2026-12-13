@@ -50,6 +50,7 @@ export interface HostCompileTurnPayload {
   readonly claimKeys?: readonly string[];
   readonly budgetBytes: number;
   readonly read?: { readonly claimKey: string; readonly scope?: DurableScope; readonly level: RecallLevel };
+  readonly includeTagCatalogue?: boolean;
   /** Untrusted payload fields checked for spoofing / privilege escalation attempts (H06). */
   readonly claimedPrincipal?: string;
   readonly fabricatedApproval?: boolean;
@@ -219,6 +220,7 @@ export class SimulatedHostAdapter {
       claimKeys: payload.claimKeys,
       budgetBytes: payload.budgetBytes,
       read: payload.read,
+      ...(payload.includeTagCatalogue === true ? { includeTagCatalogue: true } : {}),
       nowMs,
     });
 

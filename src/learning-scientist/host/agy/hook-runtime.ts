@@ -5,8 +5,11 @@
 
 import { realpathSync } from "node:fs";
 import type { HostVersionAssessmentV1 } from "../../../adapter-contract/contracts.ts";
-import { MAX_CONTEXT_BYTES } from "../../../domain/delivery-snapshot.ts";
 import { recallTagsForPrompt } from "../../extraction/recall-tags.ts";
+import {
+  clampContextBudgetBytes,
+  composeHookInjection,
+} from "../../session/recall-pipeline.ts";
 import { runKernelBackedHostTurn } from "../../session/reopen-and-host-turn.ts";
 import { loadM2Sidecar } from "../../session/sidecar.ts";
 import { openAuthorizedWorkspaceKernelReadOnly } from "../../session/workspace-store.ts";
@@ -39,6 +42,7 @@ export interface AgyHookRuntimeBinding extends TrustedHostBinding {
   readonly agyDataDir: string;
   readonly stateDir: string;
   readonly contextBudgetBytes?: number;
+  readonly tagTable?: boolean;
 }
 
 export interface AgyHookRuntimeResult {
@@ -87,13 +91,7 @@ function isNonNegativeInt(value: unknown): value is number {
 }
 
 function resolveContextBudgetBytes(raw: unknown): number {
-  if (typeof raw !== "number" || !Number.isFinite(raw)) {
-    return MAX_CONTEXT_BYTES;
-  }
-  const floored = Math.floor(raw);
-  if (floored < 0) return 0;
-  if (floored > MAX_CONTEXT_BYTES) return MAX_CONTEXT_BYTES;
-  return floored;
+  return clampContextBudgetBytes(raw);
 }
 
 function encodeAgyInject(text: string): string {
@@ -501,6 +499,7 @@ export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRun
         const turnId = agyTurnKey(conversationId, initialNumSteps);
         const deliveryId = agyDeliveryId(conversationId, initialNumSteps);
 
+        const includeTagTable = binding.tagTable === true;
         const ht = runKernelBackedHostTurn({
           workspace: binding.workspace,
           latest: lastUserInput,
@@ -508,6 +507,7 @@ export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRun
           turnId,
           deliveryId,
           budgetBytes: compileBudgetBytes,
+          ...(includeTagTable ? { includeTagCatalogue: true } : {}),
           principal: expectedPrincipal,
           workspaceObservation: binding.workspaceObservation,
           nowMs,
@@ -547,16 +547,38 @@ export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRun
             ? rawSent.slice(0, -1)
             : [...rawSent];
 
-        const packet = withoutPrompt
+        const notesContext = withoutPrompt
           .join("\n")
           .split("\n")
           .filter((line) => line.trim().length > 0)
           .join("\n");
 
-        if (packet.length === 0) {
+        if (notesContext.length > 0 && Buffer.byteLength(notesContext, "utf8") > packetBudget) {
+          persistNonInjectState();
+          return quietRuntimeResult(
+            "context_budget_exceeded",
+            receiptReason,
+            receiptIds,
+            skipped,
+          );
+        }
+
+        const composed = composeHookInjection({
+          notesContext,
+          tagCatalogue: ht.tagCatalogue,
+          budgetBytes: packetBudget,
+          includeTagTable,
+          workspace: binding.workspace,
+          principal: expectedPrincipal,
+          workspaceObservation: binding.workspaceObservation,
+          nowMs,
+        });
+
+        if (composed.reason === "no_context") {
           return maybeSupersedeOrQuiet("no_context");
         }
 
+        const packet = composed.text;
         const fullText = `${AGY_MEMORY_PREFIX}\n${packet}`;
         // W-5: Explicit final byte budget check.
         if (Buffer.byteLength(fullText, "utf8") > contextBudget) {
@@ -589,11 +611,11 @@ export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRun
 
         return {
           stdout: encodeAgyInject(fullText),
-          reason: "injected",
+          reason: composed.reason,
           receiptReason,
           receiptIds,
           skipped,
-          deliveryId,
+          deliveryId: composed.reason === "injected" ? deliveryId : null,
         };
       } catch {
         return quietRuntimeResult("internal_error");

@@ -6,6 +6,7 @@ import {
   evaluateGrading,
   type ExecutionReceipt,
 } from "../core/fail-closed-verifier.ts";
+import { tierForNewRevision } from "../core/trust-tier.ts";
 import {
   isPendingOrUnmeasuredVariantOutcome,
   isRefutedVariantOutcome,
@@ -213,6 +214,7 @@ export function runRecordVariant(input: RecordVariantInput): {
             },
             applicability: `Refuted for ${input.changedCondition} (${input.variantPremise})`,
             validity: "disputed",
+            trustTier: tierForNewRevision("disputed", origRev.trustTier),
             counterexample: `${input.changedCondition}: ${input.variantOutcome ?? "failed"}`,
             exceptionText: `Refuted under ${input.changedCondition}`,
             provenance: {
@@ -367,6 +369,7 @@ export function runRecordVariant(input: RecordVariantInput): {
               },
               applicability: input.variantPremise,
               validity: "supported_in_context",
+              trustTier: tierForNewRevision("authorized_witness"),
               provenance: {
                 sourceKind: "chat",
                 sourceRef: `host-event://${input.eventId}`,
@@ -702,6 +705,7 @@ export function runResolveDispute(input: ResolveDisputeInput): {
       },
       applicability,
       validity: "supported_in_context",
+      trustTier: tierForNewRevision("user_confirmed"),
       provenance: {
         sourceKind: "chat",
         sourceRef: `host-event://${input.eventId}`,

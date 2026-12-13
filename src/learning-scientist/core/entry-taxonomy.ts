@@ -402,5 +402,7 @@ export function inferLegacyEntryKindFromNoteKind(kind: NoteKind): MemoryEntryKin
       return "principle_with_boundary";
     case "question":
       return "open_question_or_proposal";
+    case "abstract":
+      return "decision_or_rule";
   }
 }

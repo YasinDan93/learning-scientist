@@ -1,10 +1,22 @@
 import { randomUUID } from "node:crypto";
+import { normalizeTag } from "./core/content-hash.ts";
 import {
   renderSanitizedBodyWithVerifiedWitness,
   sanitizeLegacyWitnessLinesOnly,
   type ProofTier,
   type RevisionTrustEvaluation,
 } from "./core/proof-tiers.ts";
+import {
+  buildTagCatalogue,
+  tagPathEligible,
+  type TagCatalogueEntry,
+} from "./core/tag-catalogue.ts";
+import { trustTierPrecedence, type TrustTier } from "./core/trust-tier.ts";
+import {
+  CONSOLIDATION_MAX_RELATED_NOTES,
+  truncateRelatedSummary,
+  type ConsolidationRelatedNote,
+} from "./consolidation/package.ts";
 import { PendingBuffer, type PendingBufferOptions } from "./store/pending-buffer.ts";
 import {
   evaluateWorktreeArtifactApplicability,
@@ -130,6 +142,7 @@ export interface CompileRequest {
   readonly claimKeys?: readonly string[];
   readonly budgetBytes: number;
   readonly read?: { readonly claimKey: string; readonly scope?: DurableScope; readonly level: RecallLevel };
+  readonly includeTagCatalogue?: boolean;
   readonly nowMs?: number;
 }
 
@@ -205,15 +218,71 @@ export type CompileResult =
       readonly omittedCount: number;
       readonly maskedRevisionIds: readonly string[];
       readonly readStatus?: "delivered" | "limited" | "unavailable";
+      readonly readRevisionId?: string | null;
       readonly focusedDecisions: readonly { readonly scope: DurableScope; readonly claimKey: string; readonly revisionId: string }[];
       readonly body: string;
       readonly payload: CompiledPacketPayload;
+      readonly tagCatalogue?: readonly TagCatalogueEntry[];
     }
   | {
       readonly status: "mandatory_overflow";
       readonly packetId: string;
       readonly requiredBytes: number;
       readonly budgetBytes: number;
+    }
+  | {
+      readonly status: "denied" | "revoked" | "unavailable" | "unsupported";
+      readonly reason: string;
+    };
+
+export interface ListTagCatalogueRequest {
+  readonly schemaVersion?: number;
+  readonly coords: WorkspaceCoordinates;
+  readonly principal: string;
+  readonly grantId: string;
+  readonly destination?: string;
+  readonly requiredPurposes?: readonly GrantPurpose[];
+  readonly allowedScopes?: readonly DurableScope[];
+  readonly nowMs?: number;
+}
+
+export type ListTagCatalogueResult =
+  | {
+      readonly status: "ok";
+      readonly snapshotRevision: number;
+      readonly tagCatalogue: readonly TagCatalogueEntry[];
+    }
+  | {
+      readonly status: "denied" | "revoked" | "unavailable" | "unsupported";
+      readonly reason: string;
+    };
+
+export interface ReadConsolidationViewRequest {
+  readonly schemaVersion?: number;
+  readonly coords: WorkspaceCoordinates;
+  readonly principal: string;
+  readonly grantId: string;
+  readonly destination?: string;
+  readonly requiredPurposes?: readonly GrantPurpose[];
+  readonly allowedScopes?: readonly DurableScope[];
+  readonly clusterTags?: readonly string[];
+  readonly includeTagCatalogue?: boolean;
+  readonly includeVerificationData?: boolean;
+  readonly excludeSourceRef?: string;
+  readonly nowMs?: number;
+}
+
+export type ReadConsolidationViewResult =
+  | {
+      readonly status: "ok";
+      readonly snapshotRevision: number;
+      readonly dynamicBytes: number;
+      readonly tagCatalogue: readonly TagCatalogueEntry[];
+      readonly relatedNotes: readonly ConsolidationRelatedNote[];
+      readonly visibleRevisionIds: ReadonlySet<string>;
+      readonly visibleClaimKeys: ReadonlySet<string>;
+      readonly targetRevisionsById: ReadonlyMap<string, NoteRevisionRecord>;
+      readonly protectedFieldsByRevisionId: ReadonlyMap<string, readonly string[]>;
     }
   | {
       readonly status: "denied" | "revoked" | "unavailable" | "unsupported";
@@ -345,16 +414,16 @@ function defaultLevelFromExposure(exposure: RecallLifecycleRecord["exposure"]): 
   }
 }
 
-function validityBanner(validity: NoteValidity): string | null {
+function validityBanner(validity: NoteValidity, trustTier?: TrustTier): string | null {
   switch (validity) {
     case "disputed":
       return "[DISPUTED]";
     case "proposed":
-      return "[PROPOSED / UNVERIFIED]";
+      return trustTier === "auto" ? "[AUTO / NOT USER-CONFIRMED]" : "[PROPOSED / UNVERIFIED]";
     case "superseded":
       return "[SUPERSEDED / HISTORICAL]";
     case "supported_in_context":
-      return null;
+      return trustTier === "auto" ? "[AUTO / NOT USER-CONFIRMED]" : null;
   }
 }
 
@@ -377,9 +446,10 @@ function renderFromProjection(
   const proofFields =
     trust && !trust.isLegacyRecord ? { proofTier: trust.proofTier } : {};
 
-  const banner = validityBanner(effectiveValidity);
+  const banner = validityBanner(effectiveValidity, proj.trustTier);
   const requiresInspectionBeforeAction =
     proj.level === "cue" ||
+    proj.trustTier === "auto" ||
     effectiveValidity !== "supported_in_context" ||
     lc.dependencyInvalidated ||
     disputedByEventIds.length > 0;
@@ -470,8 +540,19 @@ function matchesObjection(
     return event.candidateClaimKeys.includes(entry.claimKey);
   }
   if (event.tags && event.tags.length > 0) {
-    const revTags = new Set(entry.tags);
-    if (event.tags.some((t) => revTags.has(t))) return true;
+    const revTags = new Set<string>();
+    for (const rawTag of entry.tags) {
+      const norm = normalizeTag(rawTag);
+      if (norm !== null) revTags.add(norm);
+    }
+    if (
+      event.tags.some((t) => {
+        const norm = normalizeTag(t);
+        return norm !== null && revTags.has(norm);
+      })
+    ) {
+      return true;
+    }
   }
   const eventTokens = tokenize(event.text);
   const revTokens = tokenize(`${entry.claimKey} ${entry.label} ${entry.tags.join(" ")}`);
@@ -742,6 +823,7 @@ export class ScientistKernel {
       boundObjectId: request.artifactBinding?.boundObjectId ?? null,
       nowMs,
       validateClaimed: ({ sequence, grantGeneration }) => {
+        this.syncPendingSequences(request.coords);
         const pre = this.pendingBuffer.canAccept(
           { ...previewEvent, sequence, grantGeneration },
           ramLoadedAt,
@@ -1076,195 +1158,30 @@ export class ScientistKernel {
 
     // Revalidate pinned index entries against live source-grant delivery intersection, directory bounds,
     // erasure, AND per-worktree artifact applicability (P1-R3-3 / P1-R3-4)!
-    const liveEntries: RevisionIndexEntry[] = [];
-    const liveLifecycles = new Map<string, RecallLifecycleRecord>();
-    for (const entry of view.revisionIndex) {
-      const boundPaths = extractBoundPathsFromArtifactBindings(
-        entry.artifactBindings,
-        entry.sourceKind,
-        entry.sourceRef,
-      );
-      if (
-        !this.repository.isSourceGrantActive(entry.grantId, entry.grantGeneration, nowMs, {
-          ...deliveryContext,
-          sourceKind: entry.sourceKind,
-          boundPaths,
-        })
-      ) {
-        continue;
-      }
-      const currentLc = this.repository.getLifecycle(entry.revisionId);
-      if (
-        !currentLc ||
-        currentLc.retentionState === "erased" ||
-        currentLc.retentionState === "revoked"
-      ) {
-        continue;
-      }
-      const baseLc = view.lifecycles.get(entry.revisionId) ?? currentLc;
-      const worktreeApp = evaluateWorktreeArtifactApplicability(
-        request.coords,
-        view.workspaceAnchor,
-        baseLc.dependencyInvalidated,
-        baseLc.invalidationReason,
-        entry.artifactBindings,
-      );
-      liveEntries.push(entry);
-      liveLifecycles.set(entry.revisionId, {
-        ...baseLc,
-        dependencyInvalidated: worktreeApp.dependencyInvalidated,
-        invalidationReason: worktreeApp.invalidationReason,
-      });
-    }
-
-    // 1. Resolve scope precedence among durable revisions sharing claimKey (A01).
-    const effectiveEntries: RevisionIndexEntry[] = [];
-    const byClaimKey = new Map<string, RevisionIndexEntry[]>();
-    for (const entry of liveEntries) {
-      const list = byClaimKey.get(entry.claimKey) ?? [];
-      list.push(entry);
-      byClaimKey.set(entry.claimKey, list);
-    }
-
-    for (const group of byClaimKey.values()) {
-      const mandatoryOnes = group.filter((r) => liveLifecycles.get(r.revisionId)?.mandatory);
-      const nonMandatory = group.filter((r) => !liveLifecycles.get(r.revisionId)?.mandatory);
-      for (const m of mandatoryOnes) effectiveEntries.push(m);
-      if (nonMandatory.length > 0) {
-        nonMandatory.sort(
-          (a, b) => SCOPE_PRECEDENCE[b.scope] - SCOPE_PRECEDENCE[a.scope] || b.createdAt - a.createdAt,
-        );
-        effectiveEntries.push(nonMandatory[0]!);
-      }
-    }
-
-    // 2. Recompute coverage gaps & pending recovery masks LIVE under deliveryContext (P1-R2-4 / P1-R3-3)!
-    const livePendingTail = capturedPendingTail.filter((event) => {
-      const boundPaths = [
-        event.artifactBinding?.boundObjectId,
-        event.replayLocator?.exactLocator && !event.replayLocator.exactLocator.includes("://")
-          ? event.replayLocator.exactLocator
-          : null,
-      ].filter((p): p is string => typeof p === "string" && p.trim().length > 0);
-      return this.repository.isSourceGrantActive(event.grantId, event.grantGeneration, nowMs, {
-        ...deliveryContext,
-        sourceKind: event.sourceKind,
-        boundPaths,
-      });
-    });
-    const { coverageGaps, pendingRecoveryMasks } = this.analyzeCoverageAndRecovery(
-      view,
-      livePendingTail,
-      nowMs,
+    const {
+      liveLifecycles,
+      coverageGaps,
+      maskedRevisionIds,
+      disputedByRevision,
+      unresolvedObjections,
+      activePending,
+      visibleEntries,
+    } = this.collectVisibleEntriesInSession(session, {
+      coords: request.coords,
+      turnId: request.turnId,
       deliveryContext,
-    );
-
-    const maskedRevisionIds = new Set<string>();
-    const disputedByRevision = new Map<string, string[]>();
-    const unresolvedObjections: CompiledUnresolvedObjection[] = [];
-    const activePending: PendingEventRecord[] = [];
-
-    for (const mask of pendingRecoveryMasks) {
-      const targetScopeKey = scopedClaimKeyString(mask.scopedClaimKey);
-      for (const entry of effectiveEntries) {
-        const lc = liveLifecycles.get(entry.revisionId);
-        if (lc?.mandatory) continue;
-        const revScopeKey = scopedClaimKeyString({ scope: entry.scope, claimKey: entry.claimKey });
-        if (revScopeKey === targetScopeKey && entry.revisionId === mask.baseRevisionId) {
-          maskedRevisionIds.add(entry.revisionId);
-        }
-      }
-    }
-
-    for (const event of livePendingTail) {
-      // P1-R3-7: Turn-scoped exceptions NEVER leak across turns or without an explicit matching turnId!
-      if (
-        event.intent === "turn_exception" &&
-        (!event.turnId || !request.turnId || event.turnId !== request.turnId)
-      ) {
-        continue;
-      }
-      if (
-        event.intent === "objection" &&
-        event.turnId &&
-        request.turnId &&
-        event.turnId !== request.turnId
-      ) {
-        continue;
-      }
-
-      activePending.push(event);
-
-      if (event.intent === "replace") {
-        if (
-          hasInstructionMaskingAuthority(event.authority, event.sourceKind) &&
-          event.scopedClaimKey &&
-          event.baseRevisionId
-        ) {
-          const targetScopeKey = scopedClaimKeyString(event.scopedClaimKey);
-          for (const entry of effectiveEntries) {
-            const lc = liveLifecycles.get(entry.revisionId);
-            if (lc?.mandatory) continue;
-            const revScopeKey = scopedClaimKeyString({ scope: entry.scope, claimKey: entry.claimKey });
-            if (revScopeKey === targetScopeKey && entry.revisionId === event.baseRevisionId) {
-              maskedRevisionIds.add(entry.revisionId);
-            }
-          }
-        }
-        continue;
-      }
-
-      if (event.intent === "turn_exception") {
-        if (
-          hasInstructionMaskingAuthority(event.authority, event.sourceKind) &&
-          event.turnId &&
-          request.turnId &&
-          event.turnId === request.turnId &&
-          event.scopedClaimKey
-        ) {
-          const targetScopeKey = scopedClaimKeyString(event.scopedClaimKey);
-          for (const entry of effectiveEntries) {
-            const lc = liveLifecycles.get(entry.revisionId);
-            if (lc?.mandatory) continue;
-            const revScopeKey = scopedClaimKeyString({ scope: entry.scope, claimKey: entry.claimKey });
-            if (revScopeKey === targetScopeKey) {
-              maskedRevisionIds.add(entry.revisionId);
-            }
-          }
-        }
-        continue;
-      }
-
-      if (event.intent === "objection" && event.authority !== "quoted_data") {
-        const matches = effectiveEntries
-          .filter((entry) => !maskedRevisionIds.has(entry.revisionId) && matchesObjection(event, entry))
-          .map((entry) => entry.revisionId);
-        if (matches.length > 0) {
-          for (const revId of matches) {
-            const list = disputedByRevision.get(revId) ?? [];
-            list.push(event.eventId);
-            disputedByRevision.set(revId, list);
-          }
-          unresolvedObjections.push({
-            eventId: event.eventId,
-            text: event.text,
-            matchingRevisionIds: matches,
-          });
-          if (request.turnId) {
-            this.pendingBuffer.recordTurnUnresolved(request.coords, {
-              turnId: request.turnId,
-              eventId: event.eventId,
-              objectionText: event.text,
-              candidateRevisionIds: matches,
-              createdAt: nowMs,
-            });
-          }
-        }
-      }
-    }
+      nowMs,
+      recordTurnUnresolved: true,
+    });
 
     // 3. C09 + P1-R2-4: Filter open conflicts against live delivery permissions & erasure.
-    const requestTags = new Set(request.tags);
+    const requestTags = new Set<string>();
+    for (const rawTag of request.tags) {
+      const norm = normalizeTag(rawTag);
+      if (norm !== null) {
+        requestTags.add(norm);
+      }
+    }
     const requestClaimKeys = new Set(request.claimKeys ?? []);
     if (request.read) requestClaimKeys.add(request.read.claimKey);
     const inputTokens = tokenize(request.input);
@@ -1290,7 +1207,12 @@ export class ScientistKernel {
     const blockingConflicts = liveConflicts.filter((conflict) => {
       if (requestClaimKeys.has(conflict.claimKey)) return true;
       for (const prop of conflict.proposals) {
-        if (prop.proposedRevision.effectiveContent.tags.some((t) => requestTags.has(t))) {
+        if (
+          prop.proposedRevision.effectiveContent.tags.some((t) => {
+            const norm = normalizeTag(t);
+            return norm !== null && requestTags.has(norm);
+          })
+        ) {
           return true;
         }
       }
@@ -1299,7 +1221,6 @@ export class ScientistKernel {
     });
 
     // 4. Separate mandatory notes from optional candidate notes using structured scope (P1-R2-6).
-    const visibleEntries = effectiveEntries.filter((entry) => !maskedRevisionIds.has(entry.revisionId));
     const mandatoryCandidates: {
       readonly entry: RevisionIndexEntry;
       readonly lc: RecallLifecycleRecord;
@@ -1312,15 +1233,28 @@ export class ScientistKernel {
       readonly disputed: boolean;
       readonly tagMatches: number;
     }[] = [];
+    const catalogueSources: RevisionIndexEntry[] = [];
 
     for (const entry of visibleEntries) {
       const lc = liveLifecycles.get(entry.revisionId)!;
       const disputed = (disputedByRevision.get(entry.revisionId)?.length ?? 0) > 0;
+      const eligibleForTagPath = tagPathEligible(entry, lc, disputed);
+      if (request.includeTagCatalogue === true && eligibleForTagPath) {
+        catalogueSources.push(entry);
+      }
       const explicit =
         request.read !== undefined &&
         request.read.claimKey === entry.claimKey &&
         (request.read.scope === undefined || request.read.scope === entry.scope);
-      const tagMatches = entry.tags.filter((t) => requestTags.has(t)).length;
+      let tagMatches = 0;
+      if (requestTags.size > 0) {
+        for (const rawTag of entry.tags) {
+          const norm = normalizeTag(rawTag);
+          if (norm !== null && requestTags.has(norm)) {
+            tagMatches += 1;
+          }
+        }
+      }
       const claimKeyMatched = requestClaimKeys.has(entry.claimKey);
 
       if (lc.mandatory) {
@@ -1330,17 +1264,15 @@ export class ScientistKernel {
         const mandatoryScope = lc.mandatoryScope ?? "all_tasks";
         if (
           mandatoryScope === "all_tasks" ||
-          tagMatches > 0 ||
-          claimKeyMatched ||
-          explicit
+          explicit ||
+          (eligibleForTagPath && (tagMatches > 0 || claimKeyMatched))
         ) {
           mandatoryCandidates.push({ entry, lc, explicit });
         }
         continue;
       }
 
-      if (explicit || disputed || tagMatches > 0 || claimKeyMatched || lc.pinned) {
-        if (!explicit && lc.exposure === "archived" && !disputed) continue;
+      if (explicit || (eligibleForTagPath && (disputed || tagMatches > 0 || claimKeyMatched || lc.pinned))) {
         optionalCandidates.push({ entry, lc, explicit, disputed, tagMatches });
       }
     }
@@ -1360,6 +1292,7 @@ export class ScientistKernel {
 
     const levelCascade: readonly RecallLevel[] = ["detail", "summary", "cue"];
     let readStatus: "delivered" | "limited" | "unavailable" = "unavailable";
+    let readRevisionId: string | null = null;
 
     // Lazy projection & Phase 1b trust cache per compile invocation.
     // Strictly separates metadata-only checks (cue/summary: zero body/full-evidence reads per N01)
@@ -1370,7 +1303,7 @@ export class ScientistKernel {
       if (!proj) return null;
       let trust: RevisionTrustEvaluation | null = null;
       const includeDetailBody = level === "detail";
-      if (entry.hasEntryMeta || proj.hasEntryMeta) {
+      if (entry.hasEntryMeta || proj.hasEntryMeta || entry.trustTier === "auto" || proj.trustTier === "auto") {
         const cacheKey = `${entry.revisionId}\u0000${includeDetailBody ? "detail" : "meta"}`;
         if (trustCache.has(cacheKey)) {
           trust = trustCache.get(cacheKey) ?? null;
@@ -1395,6 +1328,7 @@ export class ScientistKernel {
       if (!seg) continue;
       if (cand.explicit && request.read) {
         readStatus = "limited";
+        readRevisionId = seg.revisionId;
         if (request.read.level === baselineLevel) {
           readStatus = "delivered";
         } else {
@@ -1481,14 +1415,20 @@ export class ScientistKernel {
       if (candidate.explicit) readStatus = "limited";
 
       let placed = false;
-      for (const level of levelCascade.slice(levelCascade.indexOf(preferred))) {
+      const candidateLevels: readonly RecallLevel[] = levelCascade.slice(
+        levelCascade.indexOf(preferred),
+      );
+      for (const level of candidateLevels) {
         const segment = hydrate(candidate.entry, candidate.lc, level);
         if (!segment) continue;
         historySegments.push(segment);
         if (Buffer.byteLength(encode(), "utf8") <= request.budgetBytes) {
           placed = true;
-          if (candidate.explicit && level === preferred) {
-            readStatus = "delivered";
+          if (candidate.explicit) {
+            readRevisionId = segment.revisionId;
+            if (level === preferred) {
+              readStatus = "delivered";
+            }
           }
           break;
         }
@@ -1516,10 +1456,235 @@ export class ScientistKernel {
       byteLength: Buffer.byteLength(finalBody, "utf8"),
       omittedCount,
       maskedRevisionIds: [...maskedRevisionIds],
-      ...(request.read ? { readStatus } : {}),
+      ...(request.read ? { readStatus, readRevisionId } : {}),
       focusedDecisions,
       body: finalBody,
       payload: finalPayload,
+      ...(request.includeTagCatalogue === true
+        ? { tagCatalogue: buildTagCatalogue(catalogueSources) }
+        : {}),
+    };
+  }
+
+  private collectVisibleEntriesInSession(
+    session: CompileReadSession,
+    params: {
+      readonly coords: WorkspaceCoordinates;
+      readonly turnId?: string;
+      readonly deliveryContext: SourceGrantDeliveryContext;
+      readonly nowMs: number;
+      readonly recordTurnUnresolved: boolean;
+    },
+  ): {
+    readonly liveLifecycles: Map<string, RecallLifecycleRecord>;
+    readonly coverageGaps: CoverageGap[];
+    readonly maskedRevisionIds: Set<string>;
+    readonly disputedByRevision: Map<string, string[]>;
+    readonly unresolvedObjections: CompiledUnresolvedObjection[];
+    readonly activePending: PendingEventRecord[];
+    readonly visibleEntries: RevisionIndexEntry[];
+  } {
+    const { view, capturedPendingTail } = session;
+    const { coords, turnId, deliveryContext, nowMs, recordTurnUnresolved } = params;
+
+    const liveEntries: RevisionIndexEntry[] = [];
+    const liveLifecycles = new Map<string, RecallLifecycleRecord>();
+    for (const entry of view.revisionIndex) {
+      const boundPaths = extractBoundPathsFromArtifactBindings(
+        entry.artifactBindings,
+        entry.sourceKind,
+        entry.sourceRef,
+      );
+      if (
+        !this.repository.isSourceGrantActive(entry.grantId, entry.grantGeneration, nowMs, {
+          ...deliveryContext,
+          sourceKind: entry.sourceKind,
+          boundPaths,
+        })
+      ) {
+        continue;
+      }
+      const currentLc = this.repository.getLifecycle(entry.revisionId);
+      if (
+        !currentLc ||
+        currentLc.retentionState === "erased" ||
+        currentLc.retentionState === "revoked"
+      ) {
+        continue;
+      }
+      const baseLc = view.lifecycles.get(entry.revisionId) ?? currentLc;
+      const worktreeApp = evaluateWorktreeArtifactApplicability(
+        coords,
+        view.workspaceAnchor,
+        baseLc.dependencyInvalidated,
+        baseLc.invalidationReason,
+        entry.artifactBindings,
+      );
+      liveEntries.push(entry);
+      liveLifecycles.set(entry.revisionId, {
+        ...baseLc,
+        dependencyInvalidated: worktreeApp.dependencyInvalidated,
+        invalidationReason: worktreeApp.invalidationReason,
+      });
+    }
+
+    const effectiveEntries: RevisionIndexEntry[] = [];
+    const byClaimKey = new Map<string, RevisionIndexEntry[]>();
+    for (const entry of liveEntries) {
+      const list = byClaimKey.get(entry.claimKey) ?? [];
+      list.push(entry);
+      byClaimKey.set(entry.claimKey, list);
+    }
+
+    for (const group of byClaimKey.values()) {
+      const mandatoryOnes = group.filter((r) => liveLifecycles.get(r.revisionId)?.mandatory);
+      const nonMandatory = group.filter((r) => !liveLifecycles.get(r.revisionId)?.mandatory);
+      for (const m of mandatoryOnes) effectiveEntries.push(m);
+      if (nonMandatory.length > 0) {
+        nonMandatory.sort(
+          (a, b) =>
+            trustTierPrecedence(b.trustTier) - trustTierPrecedence(a.trustTier) ||
+            SCOPE_PRECEDENCE[b.scope] - SCOPE_PRECEDENCE[a.scope] ||
+            b.createdAt - a.createdAt,
+        );
+        effectiveEntries.push(nonMandatory[0]!);
+      }
+    }
+
+    const livePendingTail = capturedPendingTail.filter((event) => {
+      const boundPaths = [
+        event.artifactBinding?.boundObjectId,
+        event.replayLocator?.exactLocator && !event.replayLocator.exactLocator.includes("://")
+          ? event.replayLocator.exactLocator
+          : null,
+      ].filter((p): p is string => typeof p === "string" && p.trim().length > 0);
+      return this.repository.isSourceGrantActive(event.grantId, event.grantGeneration, nowMs, {
+        ...deliveryContext,
+        sourceKind: event.sourceKind,
+        boundPaths,
+      });
+    });
+    const { coverageGaps, pendingRecoveryMasks } = this.analyzeCoverageAndRecovery(
+      view,
+      livePendingTail,
+      nowMs,
+      deliveryContext,
+    );
+
+    const maskedRevisionIds = new Set<string>();
+    const disputedByRevision = new Map<string, string[]>();
+    const unresolvedObjections: CompiledUnresolvedObjection[] = [];
+    const activePending: PendingEventRecord[] = [];
+
+    for (const mask of pendingRecoveryMasks) {
+      const targetScopeKey = scopedClaimKeyString(mask.scopedClaimKey);
+      for (const entry of effectiveEntries) {
+        const lc = liveLifecycles.get(entry.revisionId);
+        if (lc?.mandatory) continue;
+        const revScopeKey = scopedClaimKeyString({ scope: entry.scope, claimKey: entry.claimKey });
+        if (revScopeKey === targetScopeKey && entry.revisionId === mask.baseRevisionId) {
+          maskedRevisionIds.add(entry.revisionId);
+        }
+      }
+    }
+
+    for (const event of livePendingTail) {
+      if (
+        event.intent === "turn_exception" &&
+        (!event.turnId || !turnId || event.turnId !== turnId)
+      ) {
+        continue;
+      }
+      if (
+        event.intent === "objection" &&
+        event.turnId &&
+        turnId &&
+        event.turnId !== turnId
+      ) {
+        continue;
+      }
+
+      activePending.push(event);
+
+      if (event.intent === "replace") {
+        if (
+          hasInstructionMaskingAuthority(event.authority, event.sourceKind) &&
+          event.scopedClaimKey &&
+          event.baseRevisionId
+        ) {
+          const targetScopeKey = scopedClaimKeyString(event.scopedClaimKey);
+          for (const entry of effectiveEntries) {
+            const lc = liveLifecycles.get(entry.revisionId);
+            if (lc?.mandatory) continue;
+            const revScopeKey = scopedClaimKeyString({ scope: entry.scope, claimKey: entry.claimKey });
+            if (revScopeKey === targetScopeKey && entry.revisionId === event.baseRevisionId) {
+              maskedRevisionIds.add(entry.revisionId);
+            }
+          }
+        }
+        continue;
+      }
+
+      if (event.intent === "turn_exception") {
+        if (
+          hasInstructionMaskingAuthority(event.authority, event.sourceKind) &&
+          event.turnId &&
+          turnId &&
+          event.turnId === turnId &&
+          event.scopedClaimKey
+        ) {
+          const targetScopeKey = scopedClaimKeyString(event.scopedClaimKey);
+          for (const entry of effectiveEntries) {
+            const lc = liveLifecycles.get(entry.revisionId);
+            if (lc?.mandatory) continue;
+            const revScopeKey = scopedClaimKeyString({ scope: entry.scope, claimKey: entry.claimKey });
+            if (revScopeKey === targetScopeKey) {
+              maskedRevisionIds.add(entry.revisionId);
+            }
+          }
+        }
+        continue;
+      }
+
+      if (event.intent === "objection" && event.authority !== "quoted_data") {
+        const matches = effectiveEntries
+          .filter((entry) => !maskedRevisionIds.has(entry.revisionId) && matchesObjection(event, entry))
+          .map((entry) => entry.revisionId);
+        if (matches.length > 0) {
+          for (const revId of matches) {
+            const list = disputedByRevision.get(revId) ?? [];
+            list.push(event.eventId);
+            disputedByRevision.set(revId, list);
+          }
+          unresolvedObjections.push({
+            eventId: event.eventId,
+            text: event.text,
+            matchingRevisionIds: matches,
+          });
+          if (recordTurnUnresolved && turnId) {
+            this.pendingBuffer.recordTurnUnresolved(coords, {
+              turnId,
+              eventId: event.eventId,
+              objectionText: event.text,
+              candidateRevisionIds: matches,
+              createdAt: nowMs,
+            });
+          }
+        }
+      }
+    }
+
+    const visibleEntries = effectiveEntries.filter(
+      (entry) => !maskedRevisionIds.has(entry.revisionId),
+    );
+    return {
+      liveLifecycles,
+      coverageGaps,
+      maskedRevisionIds,
+      disputedByRevision,
+      unresolvedObjections,
+      activePending,
+      visibleEntries,
     };
   }
 
@@ -1536,6 +1701,307 @@ export class ScientistKernel {
       return this.finishCompileFromReadView(acquired.session, request);
     } finally {
       this.releaseCompileReadView(acquired.session);
+    }
+  }
+
+  listTagCatalogue(request: ListTagCatalogueRequest): ListTagCatalogueResult {
+    const acquired = this.beginCompileReadView({
+      ...request,
+      input: "",
+      tags: [],
+      budgetBytes: 0,
+    });
+    if (!acquired.ok) {
+      return { status: acquired.status, reason: acquired.reason };
+    }
+    try {
+      const { view } = acquired.session;
+      const nowMs = request.nowMs ?? this.now();
+      const liveGrant = this.repository.validateGrant({
+        grantId: request.grantId,
+        principal: request.principal,
+        projectNamespace: request.coords.projectNamespace,
+        requiredPurpose: "compile",
+        expectedGeneration: view.grantGeneration,
+        destination: request.destination,
+        nowMs,
+      });
+      if (!liveGrant.ok) {
+        return { status: liveGrant.status, reason: liveGrant.reason };
+      }
+      for (const purpose of request.requiredPurposes ?? []) {
+        const purposeCheck = this.repository.validateGrant({
+          grantId: request.grantId,
+          principal: request.principal,
+          projectNamespace: request.coords.projectNamespace,
+          requiredPurpose: purpose,
+          expectedGeneration: view.grantGeneration,
+          destination: request.destination,
+          nowMs,
+        });
+        if (!purposeCheck.ok) {
+          return { status: purposeCheck.status, reason: purposeCheck.reason };
+        }
+      }
+      const deliveryContext: SourceGrantDeliveryContext = {
+        destination: request.destination ?? liveGrant.grant.destination,
+        requiredPurposes: Array.from(
+          new Set<GrantPurpose>(["compile", ...(request.requiredPurposes ?? [])]),
+        ),
+        callerAllowedSourceKinds: liveGrant.grant.sourceBounds.allowedSourceKinds,
+        callerAllowedPathPrefixes: liveGrant.grant.sourceBounds.allowedPathPrefixes,
+      };
+      const { liveLifecycles, disputedByRevision, visibleEntries } =
+        this.collectVisibleEntriesInSession(acquired.session, {
+          coords: request.coords,
+          deliveryContext,
+          nowMs,
+          recordTurnUnresolved: false,
+        });
+      const eligible = visibleEntries.filter((entry) => {
+        const lc = liveLifecycles.get(entry.revisionId)!;
+        const disputed = (disputedByRevision.get(entry.revisionId)?.length ?? 0) > 0;
+        return tagPathEligible(entry, lc, disputed);
+      });
+      return {
+        status: "ok",
+        snapshotRevision: view.snapshotRevision,
+        tagCatalogue: buildTagCatalogue(eligible),
+      };
+    } finally {
+      this.releaseCompileReadView(acquired.session);
+    }
+  }
+
+  /**
+   * Single-read-view consolidation reader (r11 N3 §2.5, §4, §7):
+   * Reads tagCatalogue, relatedNotes (with protectedFields), dynamicBytes, and verification sets
+   * from ONE snapshot-pinned read view using the shared visibility and eligibility predicates.
+   */
+  readConsolidationView(request: ReadConsolidationViewRequest): ReadConsolidationViewResult {
+    const schemaVersion = request.schemaVersion ?? PROTOCOL_SCHEMA_VERSION;
+    if (schemaVersion !== PROTOCOL_SCHEMA_VERSION) {
+      return { status: "unsupported", reason: "unsupported_schema_version" };
+    }
+    if (!validateCoordinates(request.coords)) {
+      return { status: "denied", reason: "invalid_coordinates" };
+    }
+    const nowMs = request.nowMs ?? this.now();
+    for (const purpose of request.requiredPurposes ?? []) {
+      const check = this.repository.validateGrant({
+        grantId: request.grantId,
+        principal: request.principal,
+        projectNamespace: request.coords.projectNamespace,
+        requiredPurpose: purpose,
+        destination: request.destination,
+        nowMs,
+      });
+      if (!check.ok) {
+        return { status: check.status, reason: check.reason };
+      }
+    }
+
+    const acquired = this.repository.acquireReadView({
+      coords: request.coords,
+      principal: request.principal,
+      grantId: request.grantId,
+      requiredPurpose: "compile",
+      requiredDeliveryPurposes: request.requiredPurposes,
+      destination: request.destination,
+      allowedScopes: request.allowedScopes,
+      excludeSourceRef: request.excludeSourceRef,
+      nowMs,
+    });
+    if (!acquired.ok) {
+      return { status: acquired.status, reason: acquired.reason };
+    }
+
+    const { view } = acquired;
+    this.syncPendingSequences(request.coords, view.ingestedMeta);
+    const capturedPendingTail = this.pendingBuffer.snapshotTail(
+      request.coords,
+      view.contiguousCursor,
+      nowMs,
+    );
+    const session: CompileReadSession = {
+      view,
+      capturedPendingTail,
+      capturedAt: nowMs,
+    };
+
+    try {
+      const liveGrant = this.repository.validateGrant({
+        grantId: request.grantId,
+        principal: request.principal,
+        projectNamespace: request.coords.projectNamespace,
+        requiredPurpose: "compile",
+        expectedGeneration: view.grantGeneration,
+        destination: request.destination,
+        nowMs,
+      });
+      if (!liveGrant.ok) {
+        return { status: liveGrant.status, reason: liveGrant.reason };
+      }
+      for (const purpose of request.requiredPurposes ?? []) {
+        const purposeCheck = this.repository.validateGrant({
+          grantId: request.grantId,
+          principal: request.principal,
+          projectNamespace: request.coords.projectNamespace,
+          requiredPurpose: purpose,
+          expectedGeneration: view.grantGeneration,
+          destination: request.destination,
+          nowMs,
+        });
+        if (!purposeCheck.ok) {
+          return { status: purposeCheck.status, reason: purposeCheck.reason };
+        }
+      }
+
+      const deliveryContext: SourceGrantDeliveryContext = {
+        destination: request.destination ?? liveGrant.grant.destination,
+        requiredPurposes: Array.from(
+          new Set<GrantPurpose>(["compile", ...(request.requiredPurposes ?? [])]),
+        ),
+        callerAllowedSourceKinds: liveGrant.grant.sourceBounds.allowedSourceKinds,
+        callerAllowedPathPrefixes: liveGrant.grant.sourceBounds.allowedPathPrefixes,
+      };
+
+      const { liveLifecycles, disputedByRevision, visibleEntries } =
+        this.collectVisibleEntriesInSession(session, {
+          coords: request.coords,
+          deliveryContext,
+          nowMs,
+          recordTurnUnresolved: false,
+        });
+
+      const includeCatalogue = request.includeTagCatalogue !== false;
+      const catalogueSources: RevisionIndexEntry[] = [];
+      const dynamicEntries: RevisionIndexEntry[] = [];
+      const relatedEligible: RevisionIndexEntry[] = [];
+      const visibleRevisionIds = new Set<string>();
+      const visibleClaimKeys = new Set<string>();
+
+      for (const entry of visibleEntries) {
+        visibleRevisionIds.add(entry.revisionId);
+        visibleClaimKeys.add(entry.claimKey);
+        const lc = liveLifecycles.get(entry.revisionId)!;
+        const disputed = (disputedByRevision.get(entry.revisionId)?.length ?? 0) > 0;
+        if (includeCatalogue && tagPathEligible(entry, lc, disputed)) {
+          catalogueSources.push(entry);
+        }
+
+        // §4 & §7 qualification: visible, non-mandatory, non-archived, non-disputed, non-superseded,
+        // and either (confirmed|auto + supported_in_context) or open proposal (proposal + proposed).
+        const qualifiesForConsolidation =
+          !lc.mandatory &&
+          lc.exposure !== "archived" &&
+          !disputed &&
+          entry.validity !== "disputed" &&
+          entry.validity !== "superseded" &&
+          (((entry.trustTier === "confirmed" || entry.trustTier === "auto") &&
+            entry.validity === "supported_in_context") ||
+            (entry.trustTier === "proposal" && entry.validity === "proposed"));
+
+        if (qualifiesForConsolidation) {
+          relatedEligible.push(entry);
+          if (entry.trustTier === "proposal" || entry.trustTier === "auto") {
+            dynamicEntries.push(entry);
+          }
+        }
+      }
+
+      const clusterTagSet = new Set<string>();
+      for (const rawTag of request.clusterTags ?? []) {
+        const norm = normalizeTag(rawTag);
+        if (norm !== null) clusterTagSet.add(norm);
+      }
+
+      const scoredRelated: {
+        readonly entry: RevisionIndexEntry;
+        readonly normalizedTags: string[];
+        readonly overlap: number;
+      }[] = [];
+      if (clusterTagSet.size > 0) {
+        for (const entry of relatedEligible) {
+          const uniqueTags = new Set<string>();
+          for (const rawTag of entry.tags) {
+            const norm = normalizeTag(rawTag);
+            if (norm !== null) uniqueTags.add(norm);
+          }
+          const normalizedTags = [...uniqueTags].sort();
+          let overlap = 0;
+          for (const t of normalizedTags) {
+            if (clusterTagSet.has(t)) overlap += 1;
+          }
+          if (overlap > 0) {
+            scoredRelated.push({ entry, normalizedTags, overlap });
+          }
+        }
+        scoredRelated.sort(
+          (a, b) =>
+            b.overlap - a.overlap ||
+            b.entry.createdAt - a.entry.createdAt ||
+            (a.entry.revisionId < b.entry.revisionId
+              ? -1
+              : a.entry.revisionId > b.entry.revisionId
+                ? 1
+                : 0),
+        );
+      }
+      const topRelated = scoredRelated.slice(0, CONSOLIDATION_MAX_RELATED_NOTES);
+
+      const summaryIdsNeeded = new Set<string>();
+      for (const e of dynamicEntries) summaryIdsNeeded.add(e.revisionId);
+      for (const r of topRelated) summaryIdsNeeded.add(r.entry.revisionId);
+      const summariesById = this.repository.getRevisionSummaries([...summaryIdsNeeded]);
+
+      let dynamicBytes = 0;
+      for (const entry of dynamicEntries) {
+        const summary = summariesById.get(entry.revisionId) ?? "";
+        dynamicBytes +=
+          Buffer.byteLength(entry.label, "utf8") + Buffer.byteLength(summary, "utf8");
+      }
+
+      const relatedIds = topRelated.map((r) => r.entry.revisionId);
+      const protectedFieldsByRevisionId =
+        this.repository.listProtectedFieldsByRevisions(relatedIds);
+
+      const relatedNotes: ConsolidationRelatedNote[] = topRelated.map(
+        ({ entry, normalizedTags }) => ({
+          revisionId: entry.revisionId,
+          claimKey: entry.claimKey,
+          kind: entry.kind,
+          trustTier: entry.trustTier,
+          label: entry.label,
+          summary: truncateRelatedSummary(summariesById.get(entry.revisionId) ?? ""),
+          tags: normalizedTags,
+          protectedFields: protectedFieldsByRevisionId.get(entry.revisionId) ?? [],
+        }),
+      );
+
+      const targetRevisionsById = new Map<string, NoteRevisionRecord>();
+      if (request.includeVerificationData === true) {
+        for (const revId of relatedIds) {
+          const full = this.repository.getRevision(revId);
+          if (full) {
+            targetRevisionsById.set(revId, full);
+          }
+        }
+      }
+
+      return {
+        status: "ok",
+        snapshotRevision: view.snapshotRevision,
+        dynamicBytes,
+        tagCatalogue: includeCatalogue ? buildTagCatalogue(catalogueSources) : [],
+        relatedNotes,
+        visibleRevisionIds,
+        visibleClaimKeys,
+        targetRevisionsById,
+        protectedFieldsByRevisionId,
+      };
+    } finally {
+      this.releaseCompileReadView(session);
     }
   }
 
@@ -1644,7 +2110,7 @@ export class ScientistKernel {
       (this.repository.isRevisionSuperseded?.(request.coords.projectNamespace, request.revisionId) ??
         false);
     const trust =
-      proj.hasEntryMeta || authMeta.hasEntryMeta
+      proj.hasEntryMeta || authMeta.hasEntryMeta || proj.trustTier === "auto"
         ? (this.repository.evaluateRevisionTrust?.(request.revisionId, request.coords, nowMs, {
             includeDetailBody: request.level === "detail",
           }) ?? null)
@@ -1661,9 +2127,10 @@ export class ScientistKernel {
             ...(trust.demoted ? { demoted: true } : {}),
           }
         : {};
-    const banner = validityBanner(effectiveValidity);
+    const banner = validityBanner(effectiveValidity, proj.trustTier);
     const requiresInspectionBeforeAction =
       request.level === "cue" ||
+      proj.trustTier === "auto" ||
       effectiveValidity !== "supported_in_context" ||
       worktreeApp.dependencyInvalidated;
 
@@ -1763,9 +2230,6 @@ export class ScientistKernel {
         request.coords,
         request.dispositions.map((d) => d.eventId),
       );
-      if (request.alignToHead !== true) {
-        this.pendingBuffer.releaseThrough(request.coords, result.receipt.publishedCursor);
-      }
     }
     return result;
   }

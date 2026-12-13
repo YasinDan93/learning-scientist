@@ -10,8 +10,11 @@ import type {
 } from "../../../adapter-contract/contracts.ts";
 import { encodeUserPromptSubmitDecision } from "../../../adapter-contract/hook-emission.ts";
 import { normalizeClaudeUserPromptSubmit } from "../../../adapters/claude-code/user-prompt-submit.ts";
-import { MAX_CONTEXT_BYTES } from "../../../domain/delivery-snapshot.ts";
 import { recallTagsForPrompt } from "../../extraction/recall-tags.ts";
+import {
+  clampContextBudgetBytes,
+  composeHookInjection,
+} from "../../session/recall-pipeline.ts";
 import { runKernelBackedHostTurn } from "../../session/reopen-and-host-turn.ts";
 import { loadM2Sidecar } from "../../session/sidecar.ts";
 import { openAuthorizedWorkspaceKernelReadOnly } from "../../session/workspace-store.ts";
@@ -29,6 +32,7 @@ import type { ClaudeToolExecutionEventV1 } from "./tool-event-mapper.ts";
 export interface ClaudeHookRuntimeBinding extends TrustedHostBinding {
   readonly versionAssessment: HostVersionAssessmentV1;
   readonly contextBudgetBytes?: number;
+  readonly tagTable?: boolean;
 }
 
 export interface ClaudeHookTurnResult {
@@ -60,13 +64,7 @@ export function claudeReceiptEventId(sessionId: string, promptId: string, callId
 }
 
 function resolveContextBudgetBytes(raw: unknown): number {
-  if (typeof raw !== "number" || !Number.isFinite(raw)) {
-    return MAX_CONTEXT_BYTES;
-  }
-  const floored = Math.floor(raw);
-  if (floored < 0) return 0;
-  if (floored > MAX_CONTEXT_BYTES) return MAX_CONTEXT_BYTES;
-  return floored;
+  return clampContextBudgetBytes(raw);
 }
 
 function emptyTurnResult(
@@ -189,6 +187,7 @@ export function createClaudeHookRuntime(binding: ClaudeHookRuntimeBinding): Clau
         const tags = recallTagsForPrompt(prompt);
         const deliveryId = claudeDeliveryId(sessionId, promptId);
 
+        const includeTagTable = binding.tagTable === true;
         const ht = runKernelBackedHostTurn({
           workspace: binding.workspace,
           latest: prompt,
@@ -196,6 +195,7 @@ export function createClaudeHookRuntime(binding: ClaudeHookRuntimeBinding): Clau
           turnId: turnKey,
           deliveryId,
           budgetBytes: compileBudgetBytes,
+          ...(includeTagTable ? { includeTagCatalogue: true } : {}),
           principal: expectedPrincipal,
           workspaceObservation: binding.workspaceObservation,
           nowMs,
@@ -217,24 +217,47 @@ export function createClaudeHookRuntime(binding: ClaudeHookRuntimeBinding): Clau
             ? rawSent.slice(0, -1)
             : [...rawSent];
 
-        const additionalContext = withoutPrompt
+        const notesContext = withoutPrompt
           .join("\n")
           .split("\n")
           .filter((line) => line.trim().length > 0)
           .join("\n");
 
-        if (additionalContext.length === 0) {
-          return emptyTurnResult("no_context", "no_context", turnKey);
-        }
-        if (Buffer.byteLength(additionalContext, "utf8") > contextBudget) {
+        if (notesContext.length > 0 && Buffer.byteLength(notesContext, "utf8") > contextBudget) {
           return emptyTurnResult("context_too_large", "context_budget_exceeded", turnKey);
         }
 
-        const emission = encodeUserPromptSubmitDecision({ kind: "inject", additionalContext });
+        const composed = composeHookInjection({
+          notesContext,
+          tagCatalogue: ht.tagCatalogue,
+          budgetBytes: contextBudget,
+          includeTagTable,
+          workspace: binding.workspace,
+          principal: expectedPrincipal,
+          workspaceObservation: binding.workspaceObservation,
+          nowMs,
+        });
+
+        if (composed.reason === "no_context") {
+          return emptyTurnResult("no_context", "no_context", turnKey);
+        }
+        if (Buffer.byteLength(composed.text, "utf8") > contextBudget) {
+          return emptyTurnResult("context_too_large", "context_budget_exceeded", turnKey);
+        }
+
+        const emission = encodeUserPromptSubmitDecision({
+          kind: "inject",
+          additionalContext: composed.text,
+        });
         if (emission.diagnosticCode !== null) {
           return { emission, reason: emission.diagnosticCode, turnKey, deliveryId: null };
         }
-        return { emission, reason: "injected", turnKey, deliveryId };
+        return {
+          emission,
+          reason: composed.reason,
+          turnKey,
+          deliveryId: composed.reason === "injected" ? deliveryId : null,
+        };
       } catch {
         return emptyTurnResult("internal_error", "internal_error", turnKey);
       }

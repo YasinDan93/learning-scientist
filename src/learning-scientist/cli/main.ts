@@ -33,6 +33,14 @@ import {
   type ConfirmFn,
 } from "./memory.ts";
 import { isSupportedHost, type SupportedHost } from "./paths.ts";
+import { runRecallCommand } from "./recall.ts";
+import {
+  runReviewConfirmCommand,
+  runReviewCorrectCommand,
+  runReviewRejectCommand,
+  runReviewSummaryCommand,
+  runReviewUndoCommand,
+} from "./review.ts";
 import {
   DEFAULT_AGY_STATE_MAX_AGE_DAYS,
   DEFAULT_AUDIT_MAX_BYTES,
@@ -41,7 +49,7 @@ import {
   runTrimCommand,
 } from "./trim.ts";
 
-export const LEARNING_SCIENTIST_VERSION = "0.1.3";
+export const LEARNING_SCIENTIST_VERSION = "0.2.0";
 
 export interface LearningScientistCliInput {
   readonly argv: readonly string[];
@@ -73,7 +81,13 @@ const USAGE_TEXT = [
   "  proposals list --workspace <W>",
   "  proposals confirm --workspace <W> --principal <P> --id <ID> [--summary <S>] [--conditions <C>] [--apply]",
   "  proposals reject --workspace <W> --principal <P> --id <ID> --reason <R> [--apply]",
+  "  review --workspace <W> [--principal <P>] [--text]",
+  "  review confirm --workspace <W> --principal <P> --id <ID> [--apply]",
+  "  review reject --workspace <W> --principal <P> --id <ID> --reason <R> [--apply]",
+  "  review correct --workspace <W> --principal <P> --id <ID> --field <F> --text <T> --reason <R> [--apply]",
+  "  review undo --workspace <W> --principal <P> --run <RUN> [--apply]",
   "  history --workspace <W> [--limit <N>]",
+  "  recall --workspace <W> --principal <P> [--query <Q>] [--tags <T>] [--expand <K>]",
   "  mcp --config <path> [--workspace <path>]",
   "  migrate --workspace <path>",
 ].join("\n") + "\n";
@@ -485,6 +499,159 @@ export function runLearningScientistCli(
     return usageError();
   }
 
+  if (cmd === "review") {
+    const first = rest[0];
+    if (first === undefined || first.startsWith("--")) {
+      const parsed = parseFlags(
+        rest,
+        new Set(["--workspace", "--principal"]),
+        new Set(["--text"]),
+      );
+      if (parsed === null) {
+        return usageError();
+      }
+      const workspace = parsed.values.get("--workspace");
+      if (workspace === undefined) {
+        return usageError();
+      }
+      return runReviewSummaryCommand({
+        workspace,
+        ...(parsed.values.has("--principal") ? { principal: parsed.values.get("--principal") } : {}),
+        text: parsed.bools.has("--text"),
+        env: input.env,
+        ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+        ...(input.now !== undefined ? { now: input.now } : {}),
+      });
+    }
+    const sub = first;
+    const subRest = rest.slice(1);
+    if (sub === "confirm") {
+      const parsed = parseFlags(
+        subRest,
+        new Set(["--workspace", "--principal", "--id"]),
+        new Set(["--apply"]),
+      );
+      if (parsed === null) {
+        return usageError();
+      }
+      const workspace = parsed.values.get("--workspace");
+      const principal = parsed.values.get("--principal");
+      const id = parsed.values.get("--id");
+      if (workspace === undefined || principal === undefined || id === undefined) {
+        return usageError();
+      }
+      return runReviewConfirmCommand({
+        workspace,
+        principal,
+        id,
+        apply: parsed.bools.has("--apply"),
+        env: input.env,
+        ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+        ...(input.now !== undefined ? { now: input.now } : {}),
+        ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
+      });
+    }
+    if (sub === "reject") {
+      const parsed = parseFlags(
+        subRest,
+        new Set(["--workspace", "--principal", "--id", "--reason"]),
+        new Set(["--apply"]),
+      );
+      if (parsed === null) {
+        return usageError();
+      }
+      const workspace = parsed.values.get("--workspace");
+      const principal = parsed.values.get("--principal");
+      const id = parsed.values.get("--id");
+      const reason = parsed.values.get("--reason");
+      if (
+        workspace === undefined ||
+        principal === undefined ||
+        id === undefined ||
+        reason === undefined
+      ) {
+        return usageError();
+      }
+      return runReviewRejectCommand({
+        workspace,
+        principal,
+        id,
+        reason,
+        apply: parsed.bools.has("--apply"),
+        env: input.env,
+        ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+        ...(input.now !== undefined ? { now: input.now } : {}),
+        ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
+      });
+    }
+    if (sub === "correct") {
+      const parsed = parseFlags(
+        subRest,
+        new Set(["--workspace", "--principal", "--id", "--field", "--text", "--reason"]),
+        new Set(["--apply"]),
+      );
+      if (parsed === null) {
+        return usageError();
+      }
+      const workspace = parsed.values.get("--workspace");
+      const principal = parsed.values.get("--principal");
+      const id = parsed.values.get("--id");
+      const field = parsed.values.get("--field");
+      const text = parsed.values.get("--text");
+      const reason = parsed.values.get("--reason");
+      if (
+        workspace === undefined ||
+        principal === undefined ||
+        id === undefined ||
+        field === undefined ||
+        text === undefined ||
+        reason === undefined
+      ) {
+        return usageError();
+      }
+      return runReviewCorrectCommand({
+        workspace,
+        principal,
+        id,
+        field,
+        text,
+        reason,
+        apply: parsed.bools.has("--apply"),
+        env: input.env,
+        ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+        ...(input.now !== undefined ? { now: input.now } : {}),
+        ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
+      });
+    }
+    if (sub === "undo") {
+      const parsed = parseFlags(
+        subRest,
+        new Set(["--workspace", "--principal", "--run"]),
+        new Set(["--apply"]),
+      );
+      if (parsed === null) {
+        return usageError();
+      }
+      const workspace = parsed.values.get("--workspace");
+      const principal = parsed.values.get("--principal");
+      const runId = parsed.values.get("--run");
+      if (workspace === undefined || principal === undefined || runId === undefined) {
+        return usageError();
+      }
+      return runReviewUndoCommand({
+        workspace,
+        principal,
+        runId,
+        apply: parsed.bools.has("--apply"),
+        env: input.env,
+        ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+        ...(input.now !== undefined ? { now: input.now } : {}),
+        ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
+      });
+    }
+    return usageError();
+  }
+
   if (cmd === "history") {
     const parsed = parseFlags(rest, new Set(["--workspace", "--limit"]), new Set());
     if (parsed === null) {
@@ -505,6 +672,39 @@ export function runLearningScientistCli(
     return runHistoryCommand({
       workspace,
       limit,
+      env: input.env,
+      ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
+    });
+  }
+
+  if (cmd === "recall") {
+    const parsed = parseFlags(
+      rest,
+      new Set(["--workspace", "--principal", "--query", "--tags", "--expand"]),
+      new Set(),
+    );
+    if (parsed === null) {
+      return usageError();
+    }
+    const workspace = parsed.values.get("--workspace");
+    const principal = parsed.values.get("--principal");
+    const hasQuery = parsed.values.has("--query");
+    const hasTags = parsed.values.has("--tags");
+    const hasExpand = parsed.values.has("--expand");
+    if (
+      workspace === undefined ||
+      principal === undefined ||
+      (!hasQuery && !hasTags && !hasExpand)
+    ) {
+      return usageError();
+    }
+    return runRecallCommand({
+      workspace,
+      principal,
+      ...(hasQuery ? { query: parsed.values.get("--query") } : {}),
+      ...(hasTags ? { tags: parsed.values.get("--tags") } : {}),
+      ...(hasExpand ? { expand: parsed.values.get("--expand") } : {}),
       env: input.env,
       ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
       ...(input.now !== undefined ? { now: input.now } : {}),

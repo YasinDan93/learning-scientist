@@ -4951,6 +4951,7 @@ describe("r11 Phase 1b Public Acceptance Suite (P1B-01 through P1B-24)", () => {
           },
           applicability: "Standard",
           validity: "supported_in_context",
+          trustTier: "confirmed",
           provenance: {
             sourceKind: opts.sourceKind,
             sourceRef: `test://${opts.eventId}`,

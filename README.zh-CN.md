@@ -16,14 +16,19 @@
 
 ## 两种用法
 
-- **MCP 模式（macOS、Linux、Windows）**：适用于任意本地 stdio MCP 客户端（如 dsh、VS Code、opencode）。MCP 模式下模型**不会自动召回**记忆，请参考 `templates/mcp/rules.md` 在客户端或项目规则中指示模型在任务开始时调用 `ls_recall`、需要沉淀提议时调用 `ls_propose`。
-- **钩子模式（macOS、Linux）**：为 **Claude Code**、**Codex** 或 **Antigravity（AGY）** 安装薄钩子，在对话轮次中自动按需注入项目记忆并记录命令执行回执。
+- **MCP 模式（macOS、Linux、Windows）**：适用于任意本地 stdio MCP 客户端（如 dsh、VS Code、opencode）。纯 MCP 宿主**既不会自动召回也不会自动沉淀**，请把 `templates/mcp/rules.md` 里的规则放进客户端或项目规则中，指示模型在任务开始时调用 `ls_recall`、沉淀提议或原始线索时调用 `ls_propose` / `ls_raw_add`，并在提示积压时调用 `ls_consolidate`。
+- **钩子模式（macOS、Linux）**：为 **Claude Code**、**Codex** 或 **Antigravity（AGY）** 安装薄钩子，在每轮对话自动按需注入项目记忆（当 `tagTable: true` 时一并附带标签表与 `Consolidation pending` 积压提示）并记录命令执行回执。
+
+### 谁做什么
+
+- **必须由用户在自己的交互式终端完成**：授权工作区并写入已确认规则（`learning-scientist remember --apply`）、确认或驳回开放提议（`learning-scientist proposals confirm|reject --apply`）、复核/确认/驳回/矫正/撤销整理运行（`learning-scientist review confirm|reject|correct|undo --apply`），以及撤销授权（`learning-scientist revoke --apply`）。
+- **模型可以执行（经 MCP 工具或只读命令行）**：召回笔记与浏览标签（`ls_recall`、`ls_tags`、只读命令行 `learning-scientist recall`）、查看状态与信任等级（`ls_status`、`ls_inspect`）、提交未核实提议（`ls_propose`），以及走原始账本整理流水线（`ls_raw_add`、`ls_consolidate`、`ls_consolidate_submit`）。
 
 ## 隐私与信任边界
 
 - **仅在本机运行**：所有存储、检索、校验与注入都在本机完成，不上传任何内容。
 - **默认不读取**：未授权的空白工作区不会被钩子、`doctor` 或 `proposals list` 自动读取或开通。
-- **AGY 例外**：为某个工作区安装 AGY 钩子后，即使该工作区是空白的或已撤销授权，钩子在同一会话的第二轮起每轮都会从 AGY 数据目录读取当前会话的记录；未授权期间读到的内容不保存、不注入，以后授权了也不会补收（详见[已知限制](#已知限制v013)）。
+- **AGY 例外**：为某个工作区安装 AGY 钩子后，即使该工作区是空白的或已撤销授权，钩子在同一会话的第二轮起每轮都会从 AGY 数据目录读取当前会话的记录；未授权期间读到的内容不保存、不注入，以后授权了也不会补收（详见[已知限制](#已知限制v020)）。
 - **需由用户主动授权文件夹**：必须由用户通过确认后的首条 `learning-scientist remember` 显式授权工作区，才会写入或注入记忆。
 - **零遥测**：不发起后台网络请求，也不触发外部模型调用。
 
@@ -105,7 +110,20 @@ learning-scientist install \
 ```
 
 - **Codex**：执行 `learning-scientist install --host codex ... --apply` 后，仍需在 Codex 内手动确认钩子信任，钩子才会生效。
+- **钩子 `tagTable` 开关与升级**：新安装会向各宿主钩子配置写入 `tagTable: true`；已安装的旧配置不会自动升级，需重新运行 `learning-scientist install ... --apply`（或在钩子配置中手动添加 `"tagTable": true`）才会开启钩子标签表与积压提示。
 - **MCP 登记**：`install` 会写入 `~/.learning-scientist/config/mcp.json` 并打印 `mcpServerCommand`，但不会自动修改宿主的 MCP 列表；请按打印出的命令手动登记（参考 `templates/mcp/` 模板）。除非宿主会在项目目录中启动 MCP 服务，否则请在参数末尾追加 `"--workspace", "/abs/path/to/project"`。如果你设置了 `LEARNING_SCIENTIST_HOME`，请在 MCP 服务的环境变量中设置相同的值。
+
+## 召回、标签表、展开与预算
+
+- **标签表与 `tags`**：在预算允许时，每次 `ls_recall` 返回都会附带笔记本中所有可命中标签的标签表（超出时可用 `ls_tags` 翻页）。初次查询未命中时，模型可从标签表中挑选合适标签（支持跨语言）并带 `tags` 再次调用 `ls_recall`。
+- **展开详情（`expand`）**：给 `ls_recall` 传 `expand`（或在命令行 `learning-scientist recall` 传 `--expand <claimKey>`）可按 `claimKey` 读取该笔记的详情级正文并保留信任横幅（`expanded.status` 为 `delivered`、`limited` 或 `not_found`）。
+- **总字节预算（`contextBudgetBytes`）**：可在 `mcp.json` 与钩子配置中按工作区设置，钳制在 `[0, 65536]` 字节（硬顶 64 KB），缺省为 `16384` 字节（16 KB）。优先级为笔记 > 标签表（至多 8192 字节）> `Consolidation pending` 积压提示行；超出剩余预算的较低优先级块会被整体省略，不会挤掉笔记。
+- **只读命令行 `recall`**（供无 MCP 工具的钩子宿主模型主动查询，固定 16384 字节预算，不弹确认、不被代理环境变量拦截）：
+
+```sh
+learning-scientist recall --workspace /abs/path/to/project --principal owner --query "release checklist"
+learning-scientist recall --workspace /abs/path/to/project --principal owner --tags release,merge --expand release.checklist
+```
 
 ## 上手：写入第一条记忆
 
@@ -137,27 +155,41 @@ learning-scientist remember \
 
 ## 审阅代理提出的提议
 
-代理提交的提议（例如经 MCP `ls_propose` 写入）始终保持未核实状态，不会被自动提升。在用户终端中查看并处理开放提议：
+代理可通过 MCP `ls_propose` 提交提议（若提议标签与已有标签接近，返回会附带 `similarTags` 提示以减少标签碎片化），或通过原始内容账本与整理流水线（`ls_raw_add` → `ls_consolidate` → `ls_consolidate_submit`）提交整理结果：`ls_raw_add` 只保存内容哈希、可选指针、规范化标签与由通道决定的来源信任等级，不保存原文；`ls_consolidate` 按确定性聚簇返回整理包快照（附相近笔记、至多 5 条当前可见的近期用户矫正 `recentCorrections`、标签表与压力指标），它不修改任何笔记，但生成整理包时可能刷新原料指针核验并让过期未整理原料惰性淡出；`ls_consolidate_submit` 经八项验算后原子占位原料并幂等写入结果，不修改已有修订。
+
+- **未整理积压提示（`Consolidation pending`）**：当未整理原料条数或未确认笔记字节达到阈值（缺省 20 条原料或 32768 字节）时，`ls_recall`、`learning-scientist recall` 以及开启 `tagTable: true` 的钩子会在末尾以最低优先级给出 `Consolidation pending: ...` 提示（MCP/命令行同时附结构化 `pressure`），提示模型在原件仍在上下文时调用 `ls_consolidate`。
+- **自动层写入（默认关闭）**：可在 `mcp.json` 工作区条目中配置可选的 `autoWrite: { enabled, maxPerHour, maxPerRun }`，默认 `enabled: false`（`maxPerHour` 范围 1..1000 默认 10，`maxPerRun` 范围 1..10 默认 5）。开启后，仅全部验算通过且来源可信的 `new` 整理结果会以 `trust_tier=auto` 写入；超出单次或滚动 60 分钟上限的条目会自动降级为提议（`autoDemoted: "rate_limited"`）。召回中的自动层笔记始终带有 `[AUTO / NOT USER-CONFIRMED]` 横幅（未确认提议带有 `[PROPOSED / UNVERIFIED]` 横幅），不具备已确认权威，同键下不会覆盖已确认笔记，也永远不能成为 `mandatory`。
+- **用户矫正与受保护字段**：使用 `review correct` 矫正的字段会标记受保护并沿后续取代链继承；整理提交若触及受保护字段，裁决为 `held`（以提议形式留存并建立 `conflicts_with` 链接待你审阅）。
+- **原料保留期与淡出**：`mcp.json` 中的 `consolidation` 配置支持 `softThresholdBytes`、`rawPendingThreshold`、`maxPackageBytes` 与 `rawRetentionDays`（1..365，默认 30）；超过保留期仍未整理的 `new` 原料会在 `ls_raw_add` 和 `ls_consolidate` 时惰性淡出为 `faded`（不影响任何笔记），再次登记同内容原料会恢复为 `new`。
+
+请在自己的交互式终端中复核自动层笔记、待看更新、开放提议、矫正字段或撤销整理运行（不提供任何复核/矫正/撤销类 MCP 工具）：
 
 ```sh
-# 只读列出当前开放提议
+# 只读复核摘要（自动层笔记、待看更新、开放提议数、压力指标、近期整理运行）
+learning-scientist review --workspace /abs/path/to/project
+learning-scientist review --workspace /abs/path/to/project --text
+
+# 确认自动层笔记升级为已确认，或驳回自动层笔记/待看更新
+learning-scientist review confirm --workspace /abs/path/to/project --principal owner --id <auto-revision-id> --apply
+learning-scientist review reject --workspace /abs/path/to/project --principal owner --id <revision-id> --reason "不适用于本项目。" --apply
+
+# 矫正指定字段（label|summary|conditions|detail|tags）并标记受保护
+learning-scientist review correct \
+  --workspace /abs/path/to/project \
+  --principal owner \
+  --id <revision-id> \
+  --field summary \
+  --text "矫正后的规则表述。" \
+  --reason "补充适用边界。" \
+  --apply
+
+# 一键撤销某次整理运行（撤回未确认的自动/提议笔记，保留已确认或已矫正的笔记，恢复原料为 new；不退还速率额度）
+learning-scientist review undo --workspace /abs/path/to/project --principal owner --run <run-id> --apply
+
+# 只读列出 / 确认 / 驳回开放提议
 learning-scientist proposals list --workspace /abs/path/to/project
-
-# 确认提议（可用 --summary 改写最终生效的措辞）
-learning-scientist proposals confirm \
-  --workspace /abs/path/to/project \
-  --principal owner \
-  --id <revision-id> \
-  --summary "确认后的规则表述。" \
-  --apply
-
-# 驳回提议并记录原因
-learning-scientist proposals reject \
-  --workspace /abs/path/to/project \
-  --principal owner \
-  --id <revision-id> \
-  --reason "不适用于本项目。" \
-  --apply
+learning-scientist proposals confirm --workspace /abs/path/to/project --principal owner --id <revision-id> --summary "确认后的规则表述。" --apply
+learning-scientist proposals reject --workspace /abs/path/to/project --principal owner --id <revision-id> --reason "不适用于本项目。" --apply
 ```
 
 ## 撤销工作区授权
@@ -219,7 +251,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `state/`：AGY 会话游标与指纹状态
   - `workspaces/`：外置 SQLite 笔记本与附属状态文件（`~/.learning-scientist/workspaces/`）
 
-## 已知限制（v0.1.3）
+## 已知限制（v0.2.0）
 
 - **并发写入时的短暂锁等待报错**：另一个进程持有笔记本写锁超过约 1.6 秒时，并发调用可能返回 `storage_unavailable` 或 `busy_exhausted`；笔记本没有问题，重试即可。
 
@@ -238,7 +270,16 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 - **暂不支持 Windows 钩子**：Windows 上运行 `install --host claude-code|codex|agy` 会直接返回 `hooks_unsupported_on_windows`，请改用 `learning-scientist install --host mcp`（`uninstall`、`doctor` 与 `hook` 仍可用于清理旧条目）。Windows 11 上的 MCP 路线已用 dsh 和 opencode 实测，VS Code 配置尚未实测。
 - **AGY 钩子位置**：AGY 的 `hooks.json` 位于工作区内的 `.agents/hooks.json`，具备写文件能力的模型有可能改写它。
 - **无沙箱宿主**：在没有对 `~/.learning-scientist` 做文件系统隔离的宿主中，具备命令或写文件能力的模型有可能直接改写笔记本文件。
-- **召回依赖关键词**：召回基于关键词标签匹配，不做语义理解。用中文提问时请给笔记加中文标签；提问里不含任何已有关键词时会召回不到。
+- **召回依赖关键词**：召回基于规范化关键词标签匹配（忽略大小写、首尾空白与 Unicode NFC/NFD 差异），不做语义理解；`API_PORT` 这类标识符会被拆分成词后再匹配。在 MCP 模式与开启 `tagTable: true` 的钩子下，返回都会附带可命中标签表（被截断时可调用 `ls_tags` 翻页查看），代理可以从标签表中挑选合适标签（支持跨语言）并传入 `tags` 或 `expand` 再次调用 `ls_recall`（或命令行 `learning-scientist recall`）。关闭 `tagTable` 时，钩子在没有标签命中时不注入内容，中文提问需给笔记加中文标签。
+- **不感知宿主上下文窗口与压缩临界点**：产品不感知宿主当前上下文窗口余量；当宿主恰在压缩临界点时，本工具的注入可能使其越线，且钩子每轮注入会留在对话历史中累积；若宿主接近压缩阈值，建议调小配置中的 `contextBudgetBytes`。
+- **MCP 通道的“用户原话”是声明而非核实**：通过 MCP `ls_raw_add` 以 `kind: "user_statement"` 登记的原料属于代理声明，而非独立核实的用户原始对话记录。
+- **旧钩子配置不会自动开启 `tagTable`**：升级二进制不会自动改写已安装的旧钩子配置；如需开启钩子标签表与积压提示，请重新运行 `learning-scientist install ... --apply`。
+- **未授权状态码可区分**：空白工作区返回 `no_authorized_notebook`，笔记本属于其他主体时返回 `principal_mismatch`；该区分有意保留以便本机排障诊断。
+- **首次打开 v3 笔记本可能先执行架构升级**：通过只读入口首次打开既有 v3 笔记本时，程序可能在比对主体前自动将 SQLite 架构从 v3 升级到 v4（升级前会先写备份）。
+- **从升级前备份（`pre-v4`）恢复**：并发首次升级 v3 笔记本时会通过独立锁库 `notebook.sqlite.upgrade-lock.sqlite` 上的 `BEGIN EXCLUSIVE` 串行化（由操作系统持有并在持有者退出时自动释放，释放后锁库保留在原处，等待上限 30 秒，忽略旧版 `notebook.sqlite.upgrade.lock`），并在只读快照保护下将主文件与存在时的 `-wal` 备份为 `notebook.sqlite.pre-v4-<ms>`（不复制 `-shm` 索引文件）。WAL 模式下读快照可防止复制期间被检查点截断日志；DELETE 日志模式下快照与复制位于同一进程内，无法完全排除与外部旧连接的竞争。由于应用会拒绝“有非空 `-wal` 日志但缺少 `-shm` 索引”的文件，恢复时请先把备份主文件及 `-wal` 复制到临时目录并重命名为 `notebook.sqlite`（与 `notebook.sqlite-wal`），在无宿主会话运行时用原生 SQLite 打开并执行 `PRAGMA wal_checkpoint(TRUNCATE);`，再将合并后的 `notebook.sqlite` 复制回笔记本目录。
+- **整理的并发与停放边界**：在读取近期矫正与读取可见笔记之间发生并发写入时，`ls_consolidate_submit` 偶发一次 `package_stale`，重新调用 `ls_consolidate` 取包即可；若某个工作流被停放且其下存在已发布但未收尾的整理运行，无法自动补完，请用 `learning-scientist review undo --run <run-id> --apply` 处理。
+- **整理中的少见并发边界**：若 `review undo` 与同一份提交的重发恰好同时发生，稍早发布的笔记可能保留，需要再执行一次 `learning-scientist review undo`；两份完全相同的 `ls_consolidate_submit` 在同一瞬间并发提交时，其中一次可能返回 `package_stale`（重发即可重放已完成结果）；早先运行中已引用的 `faded` 原料记录仍计作原料占用，后续撤销不会将其退回；长生命周期库句柄在恢复失败后残留于内存缓冲中的事件，可能使后续提交溢出，改用新句柄即可（CLI、MCP 与钩子每次调用都会打开新句柄）。
+- **撤销对已在返回途中的结果不追溯**：如果授权在最后一次检查与结果返回之间的瞬间被撤销，这一次已在返回途中的结果仍可能带着当时允许的内容，下一次调用会被拒绝。此外，异常中断留下的热回滚日志会在版本检查前完成热日志回滚（与常规 SQLite 客户端一致）；标记为当前架构版本却缺少 v4 列的笔记本会保持原样并报 `sqlite.schema_inconsistent`；WAL 升级前备份可能包含快照之后才提交的整页数据（仍为一致的已提交副本）；同进程多线程下预创建锁文件关闭描述符时可能释放 POSIX 锁。
 
 测试运行方式与测试编号说明见 [TESTS.md](TESTS.md)。
 

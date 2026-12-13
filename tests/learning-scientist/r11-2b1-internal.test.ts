@@ -51,10 +51,12 @@ describe("r11 2b.1 internal verification", () => {
     const newTags = recallTagsForPrompt(prompt);
     expect(newTags).toEqual(legacyTags);
 
-    // Long English prompt (> 64 unique tokens, zero Han chars) must stay uncapped and identical.
+    // Long English prompt (> 64 unique tokens, zero Han chars) must start with legacy tags and stay uncapped.
     const longEn = Array.from({ length: 80 }, (_, idx) => `token_${idx}_word`).join(" ");
-    expect(recallTagsForPrompt(longEn)).toEqual(Array.from(new Set(tokenizeContent(longEn))));
-    expect(recallTagsForPrompt(longEn).length).toBeGreaterThan(MAX_RECALL_TAGS);
+    const longEnLegacy = Array.from(new Set(tokenizeContent(longEn)));
+    const longEnTags = recallTagsForPrompt(longEn);
+    expect(longEnTags.slice(0, longEnLegacy.length)).toEqual(longEnLegacy);
+    expect(longEnTags.length).toBeGreaterThan(MAX_RECALL_TAGS);
 
     // Compare host-turn packet compiled with legacy tags vs hook runtime emission using recallTagsForPrompt.
     const baselineTurn = runKernelBackedHostTurn({

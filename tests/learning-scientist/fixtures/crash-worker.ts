@@ -86,6 +86,7 @@ const baseRev: NoteRevisionRecord = {
   },
   applicability: "project-default",
   validity: "supported_in_context",
+  trustTier: "confirmed",
   provenance: {
     sourceKind: "chat",
     sourceRef: "chat:sub-1",

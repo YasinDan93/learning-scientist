@@ -16,14 +16,19 @@ It stores verified project rules, decisions, execution receipts, and worked-erro
 
 ## Two Ways to Use It
 
-- **MCP mode (macOS, Linux, Windows)**: works with any local stdio MCP client (such as dsh, VS Code, or opencode). In MCP mode the model **does not call recall by itself**; add the instructions in `templates/mcp/rules.md` to your client or project rules so the model calls `ls_recall` at task start and `ls_propose` for new proposals.
-- **Hook mode (macOS, Linux)**: installs thin hooks for **Claude Code**, **Codex**, or **Antigravity (AGY)** so relevant project memory is injected automatically on each turn and command execution receipts are captured.
+- **MCP mode (macOS, Linux, Windows)**: works with any local stdio MCP client (such as dsh, VS Code, or opencode). In MCP mode, a pure MCP host **does not recall or capture automatically** (the model does not call recall by itself); add the instructions in `templates/mcp/rules.md` to your client or project rules so the model calls `ls_recall` at task start, `ls_propose` / `ls_raw_add` when capturing observations, and `ls_consolidate` when consolidation is suggested.
+- **Hook mode (macOS, Linux)**: installs thin hooks for **Claude Code**, **Codex**, or **Antigravity (AGY)** so relevant project memory (and, when `tagTable: true`, the tag table and any `Consolidation pending` hint) is injected automatically on each turn and command execution receipts are captured.
+
+### Who Does What
+
+- **User only (your own interactive terminal)**: authorize a workspace and record confirmed rules (`learning-scientist remember --apply`), confirm or reject proposals (`learning-scientist proposals confirm|reject --apply`), review, confirm, reject, correct, or undo consolidation runs (`learning-scientist review confirm|reject|correct|undo --apply`), and revoke grants (`learning-scientist revoke --apply`).
+- **Agent (via MCP tools or read-only CLI)**: recall notes and browse tags (`ls_recall`, `ls_tags`, and read-only CLI `learning-scientist recall`), inspect status/trust (`ls_status`, `ls_inspect`), submit unverified proposals (`ls_propose`), and run raw-ledger consolidation (`ls_raw_add`, `ls_consolidate`, `ls_consolidate_submit`).
 
 ## Privacy & Trust Boundary
 
 - **Local only**: runs completely on your machine and uploads nothing.
 - **No reading by default**: blank workspaces are never provisioned or read automatically by hooks, `doctor`, or `proposals list`.
-- **AGY exception**: once you install the AGY hook for a workspace, on every turn after the first in a conversation the hook reads that conversation's transcript from the AGY data directory even if the workspace is blank or revoked; anything read while unauthorized is never saved, never injected, and never imported retroactively if you authorize later (see [Known Limitations](#known-limitations-v013)).
+- **AGY exception**: once you install the AGY hook for a workspace, on every turn after the first in a conversation the hook reads that conversation's transcript from the AGY data directory even if the workspace is blank or revoked; anything read while unauthorized is never saved, never injected, and never imported retroactively if you authorize later (see [Known Limitations](#known-limitations-v020)).
 - **Explicit folder authorization**: each workspace requires an explicit owner grant (created on your first confirmed `learning-scientist remember`) before memory is written or injected.
 - **Zero telemetry**: no background network calls or external model calls.
 
@@ -105,7 +110,20 @@ learning-scientist install \
 ```
 
 - **Codex**: after `learning-scientist install --host codex ... --apply`, you must manually confirm hook trust inside Codex before Codex executes the hook.
+- **Hook `tagTable` & upgrades**: new hook installs write `tagTable: true` into the per-workspace hook config; existing hook configs are not upgraded automatically—re-run `learning-scientist install ... --apply` (or set `"tagTable": true` in the hook config) to enable hook tag tables and pressure hints.
 - **MCP registration**: `install` prints `mcpServerCommand` (`[bin, "mcp", "--config", mcpConfigPath]`) and writes `~/.learning-scientist/config/mcp.json`, but does not edit your host's MCP server list automatically. Register the printed command manually in your host (see `templates/mcp/` for examples). Unless your host starts the MCP server inside the project directory, append `"--workspace", "/abs/path/to/project"` to the end of the arguments. If you set `LEARNING_SCIENTIST_HOME`, configure the same value in the MCP server's environment variables.
+
+## Recall, Tag Table, Expand & Budgets
+
+- **Tag table & `tags`**: every `ls_recall` response appends a tag table of all retrievable tags in the notebook when remaining budget permits (browse overflow with `ls_tags`). If the initial query misses, the model can pick fitting tags—including in another language—and call `ls_recall` again with `tags`.
+- **Detail expansion (`expand`)**: pass `expand` with a note's `claimKey` to `ls_recall` (or `--expand <claimKey>` to `learning-scientist recall`) to read that note at detail level with its trust banners intact (`expanded.status` is `delivered`, `limited`, or `not_found`).
+- **Context budget (`contextBudgetBytes`)**: configurable per workspace in `mcp.json` and in hook configs, clamped to `[0, 65536]` bytes (64 KB hard ceiling) with a default of `16384` bytes (16 KB). Notes have top priority, followed by the tag table (up to 8192 bytes), followed by the `Consolidation pending` pressure hint; anything that does not fit is omitted without crowding out higher-priority blocks.
+- **Read-only CLI `recall`** (usable by agents on hook hosts without MCP tools, fixed 16384-byte budget, no confirmation prompt):
+
+```sh
+learning-scientist recall --workspace /abs/path/to/project --principal owner --query "release checklist"
+learning-scientist recall --workspace /abs/path/to/project --principal owner --tags release,merge --expand release.checklist
+```
 
 ## Getting Started: Writing Your First Memory
 
@@ -135,27 +153,41 @@ learning-scientist remember \
 
 ## Reviewing Agent Proposals
 
-Agents can submit unverified proposals (for example through MCP `ls_propose`), which are never promoted automatically. Review and decide on open proposals in your own terminal:
+Agents can submit unverified proposals through MCP `ls_propose` (when a proposed tag closely matches an existing tag, the response includes `similarTags` hints so the agent can reuse established tags), or use the raw-ledger consolidation pipeline (`ls_raw_add` → `ls_consolidate` → `ls_consolidate_submit`). `ls_raw_add` stores only a content hash, optional pointer, normalized tags, and channel-derived source trust (never the raw text); `ls_consolidate` returns a deterministic snapshot package with related notes, `recentCorrections` (up to 5 recent visible user corrections so consolidation avoids repeating fixed mistakes), tag table, and pressure metrics—it does not alter notes, though preparing a package may refresh raw-item pointer checks and lazily fade expired open raw items; and `ls_consolidate_submit` runs eight deterministic checks before claiming raw items and writing results without altering existing revisions.
+
+- **Consolidation pressure hint (`Consolidation pending`)**: when open raw items or unconfirmed note bytes reach the configured thresholds (default 20 raw items or 32768 bytes), `ls_recall`, `learning-scientist recall`, and hooks with `tagTable: true` append a lowest-priority `Consolidation pending: ...` hint (and structured `pressure` on MCP/CLI) so the agent can call `ls_consolidate` while the original context is still available.
+- **Auto-tier writes (off by default)**: optional per-workspace `autoWrite: { enabled, maxPerHour, maxPerRun }` in `mcp.json` defaults to `enabled: false` (`maxPerHour: 10` in 1..1000, `maxPerRun: 5` in 1..10). When enabled, only fully eligible `new` consolidation results are written as `trust_tier=auto`; excess results over per-run or rolling 60-minute caps are demoted to proposals (`autoDemoted: "rate_limited"`). Recalled `auto` notes always carry the `[AUTO / NOT USER-CONFIRMED]` banner (and unconfirmed proposals carry `[PROPOSED / UNVERIFIED]`), never gain confirmed authority, never displace a `confirmed` note on the same key, and can never be `mandatory`.
+- **Protected corrections & held updates**: correcting a field with `review correct` marks that field protected across subsequent replacement chains; consolidation updates touching protected fields are `held` as proposals with `conflicts_with` links for your review.
+- **Raw-item retention**: optional `consolidation: { softThresholdBytes, rawPendingThreshold, maxPackageBytes, rawRetentionDays }` in `mcp.json` lazily fades unconsolidated `new` raw items older than `rawRetentionDays` (1..365, default 30) during `ls_raw_add` and `ls_consolidate` without touching notes; re-registering the same item revives it to `new`.
+
+Review open proposals, auto notes, held updates, corrections, and run undos in your own interactive terminal (no review, correction, or undo MCP tools exist):
 
 ```sh
-# Read-only list of open proposals
+# Read-only review summary (auto notes, held pending updates, proposal count, pressure, recent runs)
+learning-scientist review --workspace /abs/path/to/project
+learning-scientist review --workspace /abs/path/to/project --text
+
+# Promote an open auto note to confirmed, or reject an auto note / held proposal
+learning-scientist review confirm --workspace /abs/path/to/project --principal owner --id <auto-revision-id> --apply
+learning-scientist review reject --workspace /abs/path/to/project --principal owner --id <revision-id> --reason "Not applicable." --apply
+
+# Correct a specific field (label|summary|conditions|detail|tags) and protect it against future consolidation overwrites
+learning-scientist review correct \
+  --workspace /abs/path/to/project \
+  --principal owner \
+  --id <revision-id> \
+  --field summary \
+  --text "Corrected rule wording." \
+  --reason "Clarify scope." \
+  --apply
+
+# Undo a consolidation run (retires open auto/proposal notes, keeps user-confirmed/corrected notes, restores raw items; does not refund rate quota)
+learning-scientist review undo --workspace /abs/path/to/project --principal owner --run <run-id> --apply
+
+# Read-only list / confirm / reject for open proposals
 learning-scientist proposals list --workspace /abs/path/to/project
-
-# Confirm a proposal (optional --summary rewrites the wording before promotion)
-learning-scientist proposals confirm \
-  --workspace /abs/path/to/project \
-  --principal owner \
-  --id <revision-id> \
-  --summary "Confirmed wording." \
-  --apply
-
-# Reject a proposal with a reason
-learning-scientist proposals reject \
-  --workspace /abs/path/to/project \
-  --principal owner \
-  --id <revision-id> \
-  --reason "Not applicable to this project." \
-  --apply
+learning-scientist proposals confirm --workspace /abs/path/to/project --principal owner --id <revision-id> --summary "Confirmed wording." --apply
+learning-scientist proposals reject --workspace /abs/path/to/project --principal owner --id <revision-id> --reason "Not applicable to this project." --apply
 ```
 
 ## Revoking Workspace Authorization
@@ -217,7 +249,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `state/`: per-conversation AGY cursor and fingerprint files
   - `workspaces/`: external SQLite notebooks and sidecars (`~/.learning-scientist/workspaces/`)
 
-## Known Limitations (v0.1.3)
+## Known Limitations (v0.2.0)
 
 - **Transient lock-wait errors under concurrent writes**: if another process holds the notebook write lock for more than about 1.6 seconds, a concurrent call may return `storage_unavailable` or `busy_exhausted`; the notebook is intact and retrying the call succeeds.
 
@@ -236,7 +268,16 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 - **Windows hooks are not supported**: `install --host claude-code|codex|agy` returns `hooks_unsupported_on_windows` on Windows; use `learning-scientist install --host mcp` on Windows instead (`uninstall`, `doctor`, and `hook` remain available to inspect or clean up existing entries). On Windows 11, the MCP route has been tested with dsh and opencode; the VS Code configuration has not been tested on Windows yet.
 - **AGY hook placement**: AGY hooks are written to `<workspace>/.agents/hooks.json`, which resides inside the workspace and could be modified by a model with file-write access.
 - **Unsandboxed hosts**: in hosts without filesystem sandboxing around `~/.learning-scientist`, a model with shell or file tools could modify notebook files directly.
-- **Keyword-based recall**: prompt recall matches extracted tags and currently works better for English prompts than other languages.
+- **Keyword-based recall**: recall is based on normalized keyword tag matching (case-, outer-whitespace-, and Unicode NFC/NFD-insensitive) without semantic understanding; identifier-shaped tokens such as `API_PORT` are split into component words before matching. In MCP mode and in hooks with `tagTable: true`, responses append a tag table of all retrievable tags in the notebook (with `ls_tags` to browse when truncated), so the agent can pick fitting tags—including in another language—and call `ls_recall` (or `learning-scientist recall`) with `tags` or `expand`. With `tagTable` off, hook mode injects nothing when no tag matches; for Chinese queries with `tagTable` off, add Chinese tags to your notes.
+- **Host context window & compaction**: `learning-scientist` does not sense the host's context window size or compaction state. If a host is right near its compaction threshold, memory injection can push it over, and hook injections accumulate across turns in conversation history; lower `contextBudgetBytes` in your hook or MCP config if your host runs close to its limit.
+- **Unverified MCP `user_statement` claims**: raw items recorded through MCP `ls_raw_add` with `kind: "user_statement"` are agent-reported claims rather than independently verified user transcripts.
+- **Existing hook configs & `tagTable`**: upgrading the binary does not modify previously installed hook configs; re-run `learning-scientist install ... --apply` to write `tagTable: true` into an existing hook config.
+- **Distinguishable unauthorized status codes**: read and consolidation entry points return `no_authorized_notebook` for a blank workspace and `principal_mismatch` when a notebook belongs to a different principal; this distinction is kept intentionally for local diagnostics.
+- **Schema v3-to-v4 upgrade on first read**: opening an existing v3 notebook for the first time through a read entry point may automatically upgrade its SQLite schema from v3 to v4 (after creating a pre-migration backup) before comparing principals.
+- **Restoring from a `pre-v4` upgrade backup**: concurrent first-time v3-to-v4 upgrades serialize via an OS-held `BEGIN EXCLUSIVE` lock on `notebook.sqlite.upgrade-lock.sqlite` (retained on disk after release, with a 30-second wait timeout, ignoring any legacy `notebook.sqlite.upgrade.lock` file) and back up `notebook.sqlite` plus `-wal` (when present, omitting the `-shm` index) as `notebook.sqlite.pre-v4-<ms>` while holding a read-only SQLite snapshot. In WAL mode the read snapshot prevents checkpoints from truncating `-wal` during the copy; in DELETE journal mode the snapshot and file copy occur in the same process, so a race with an external legacy connection cannot be ruled out completely. Because `learning-scientist` refuses a notebook that has a non-empty `-wal` log without a `-shm` index, to restore from a backup copy `notebook.sqlite.pre-v4-<ms>` (and its `-wal` if present) into a temporary directory as `notebook.sqlite` (and `notebook.sqlite-wal`), open it with native SQLite and run `PRAGMA wal_checkpoint(TRUNCATE);` while no session is running, then copy the checkpointed `notebook.sqlite` back to the notebook directory.
+- **Consolidation edge cases**: if a concurrent write lands between reading recent corrections and reading visible notes while assembling a consolidation package, `ls_consolidate_submit` may occasionally return `package_stale` once—fetch a fresh package with `ls_consolidate` and retry. If a workflow stream is parked while a consolidation run is still awaiting finalization, automatic recovery cannot complete that run; clear it with `learning-scientist review undo --run <run-id> --apply`.
+- **Rare concurrency edge cases during consolidation**: if `review undo` runs at the exact moment the same submission is resent, notes published just before the undo can remain and require running `learning-scientist review undo` once more; two identical `ls_consolidate_submit` calls racing at the same instant can leave one returning `package_stale` (resending replays the finished run); previously faded raw items already referenced by an earlier active run remain excluded from raw-item restoration on later undos; and on a long-lived library handle, events left in memory after a failed recovery can cause a subsequent submission to overflow until a fresh handle is opened (CLI, MCP, and host hooks open a fresh handle per call).
+- **Revocation does not retroactively cancel in-flight responses**: if a grant is revoked in the brief window between the final authorization check and returning the response, that single in-flight response can still carry content permitted at check time (the next call is refused). In addition, on a crash-interrupted database, hot rollback journals are rolled back before version checks (matching standard SQLite clients); a notebook marked at the current schema version while missing required v4 columns is refused untouched with `sqlite.schema_inconsistent`; a WAL pre-v4 backup may include full committed pages written after the read snapshot while remaining a consistent committed copy; and pre-creating the upgrade lock file in the same process under multithreading can release POSIX locks when its descriptor closes.
 
 See [TESTS.md](TESTS.md) for instructions on running the test suite and reading test IDs.
 

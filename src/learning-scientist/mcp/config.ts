@@ -17,8 +17,52 @@ const MAX_WORKSPACES = 64;
 const MAX_CHECKS_PER_WORKSPACE = 16;
 const DEFAULT_CHECK_TIMEOUT_MS = 30_000;
 const ALLOWED_TOP_KEYS = new Set<string>(["schemaVersion", "storageRoot", "workspaces"]);
-const ALLOWED_WS_KEYS = new Set<string>(["path", "authenticatedPrincipal", "contextBudgetBytes", "checks"]);
+const ALLOWED_WS_KEYS = new Set<string>([
+  "path",
+  "authenticatedPrincipal",
+  "contextBudgetBytes",
+  "checks",
+  "consolidation",
+  "autoWrite",
+]);
 const ALLOWED_CHECK_KEYS = new Set<string>(["id", "image", "argv", "timeoutMs"]);
+const ALLOWED_CONSOLIDATION_KEYS = new Set<string>([
+  "softThresholdBytes",
+  "rawPendingThreshold",
+  "maxPackageBytes",
+  "rawRetentionDays",
+]);
+const ALLOWED_AUTO_WRITE_KEYS = new Set<string>([
+  "enabled",
+  "maxPerHour",
+  "maxPerRun",
+]);
+
+export const DEFAULT_LEARNING_MCP_CONSOLIDATION_CONFIG = {
+  softThresholdBytes: 32_768,
+  rawPendingThreshold: 20,
+  maxPackageBytes: 16_384,
+  rawRetentionDays: 30,
+} as const;
+
+export interface LearningMcpConsolidationConfig {
+  readonly softThresholdBytes: number;
+  readonly rawPendingThreshold: number;
+  readonly maxPackageBytes: number;
+  readonly rawRetentionDays: number;
+}
+
+export const DEFAULT_LEARNING_MCP_AUTO_WRITE_CONFIG = {
+  enabled: false,
+  maxPerHour: 10,
+  maxPerRun: 5,
+} as const;
+
+export interface LearningMcpAutoWriteConfig {
+  readonly enabled: boolean;
+  readonly maxPerHour: number;
+  readonly maxPerRun: number;
+}
 
 export interface LearningMcpCheckConfig {
   readonly id: string;
@@ -33,6 +77,8 @@ export interface LearningMcpWorkspaceBinding {
   readonly authenticatedPrincipal: string;
   readonly contextBudgetBytes?: number;
   readonly checks?: readonly LearningMcpCheckConfig[];
+  readonly consolidation?: LearningMcpConsolidationConfig;
+  readonly autoWrite?: LearningMcpAutoWriteConfig;
 }
 
 export interface LearningMcpConfig {
@@ -209,12 +255,75 @@ export function loadLearningMcpConfig(
         }
       }
 
+      let consolidation: LearningMcpConsolidationConfig | undefined;
+      if (Object.prototype.hasOwnProperty.call(item, "consolidation")) {
+        const rawCons = item.consolidation;
+        if (!isPlainObject(rawCons)) return INVALID;
+        for (const k of Object.keys(rawCons)) {
+          if (!ALLOWED_CONSOLIDATION_KEYS.has(k)) return INVALID;
+        }
+        let softThresholdBytes: number = DEFAULT_LEARNING_MCP_CONSOLIDATION_CONFIG.softThresholdBytes;
+        if (Object.prototype.hasOwnProperty.call(rawCons, "softThresholdBytes")) {
+          const v = rawCons.softThresholdBytes;
+          if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) return INVALID;
+          softThresholdBytes = v;
+        }
+        let rawPendingThreshold: number = DEFAULT_LEARNING_MCP_CONSOLIDATION_CONFIG.rawPendingThreshold;
+        if (Object.prototype.hasOwnProperty.call(rawCons, "rawPendingThreshold")) {
+          const v = rawCons.rawPendingThreshold;
+          if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) return INVALID;
+          rawPendingThreshold = v;
+        }
+        let maxPackageBytes: number = DEFAULT_LEARNING_MCP_CONSOLIDATION_CONFIG.maxPackageBytes;
+        if (Object.prototype.hasOwnProperty.call(rawCons, "maxPackageBytes")) {
+          const v = rawCons.maxPackageBytes;
+          if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) return INVALID;
+          maxPackageBytes = v;
+        }
+        let rawRetentionDays: number = DEFAULT_LEARNING_MCP_CONSOLIDATION_CONFIG.rawRetentionDays;
+        if (Object.prototype.hasOwnProperty.call(rawCons, "rawRetentionDays")) {
+          const v = rawCons.rawRetentionDays;
+          if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1 || v > 365) return INVALID;
+          rawRetentionDays = v;
+        }
+        consolidation = { softThresholdBytes, rawPendingThreshold, maxPackageBytes, rawRetentionDays };
+      }
+
+      let autoWrite: LearningMcpAutoWriteConfig | undefined;
+      if (Object.prototype.hasOwnProperty.call(item, "autoWrite")) {
+        const rawAuto = item.autoWrite;
+        if (!isPlainObject(rawAuto)) return INVALID;
+        for (const k of Object.keys(rawAuto)) {
+          if (!ALLOWED_AUTO_WRITE_KEYS.has(k)) return INVALID;
+        }
+        let enabled: boolean = DEFAULT_LEARNING_MCP_AUTO_WRITE_CONFIG.enabled;
+        if (Object.prototype.hasOwnProperty.call(rawAuto, "enabled")) {
+          if (typeof rawAuto.enabled !== "boolean") return INVALID;
+          enabled = rawAuto.enabled;
+        }
+        let maxPerHour: number = DEFAULT_LEARNING_MCP_AUTO_WRITE_CONFIG.maxPerHour;
+        if (Object.prototype.hasOwnProperty.call(rawAuto, "maxPerHour")) {
+          const v = rawAuto.maxPerHour;
+          if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1 || v > 1000) return INVALID;
+          maxPerHour = v;
+        }
+        let maxPerRun: number = DEFAULT_LEARNING_MCP_AUTO_WRITE_CONFIG.maxPerRun;
+        if (Object.prototype.hasOwnProperty.call(rawAuto, "maxPerRun")) {
+          const v = rawAuto.maxPerRun;
+          if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1 || v > 10) return INVALID;
+          maxPerRun = v;
+        }
+        autoWrite = { enabled, maxPerHour, maxPerRun };
+      }
+
       workspaces.push({
         path: rawPath,
         realPath,
         authenticatedPrincipal: p,
         ...(contextBudgetBytes !== undefined ? { contextBudgetBytes } : {}),
         ...(checks !== undefined ? { checks } : {}),
+        ...(consolidation !== undefined ? { consolidation } : {}),
+        ...(autoWrite !== undefined ? { autoWrite } : {}),
       });
     }
 

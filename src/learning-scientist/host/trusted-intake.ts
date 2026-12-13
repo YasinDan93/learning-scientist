@@ -21,6 +21,7 @@ import {
   type StructuredEvidenceV0,
   type Verdict,
 } from "../core/fail-closed-verifier.ts";
+import { tierForNewRevision, type TrustTier } from "../core/trust-tier.ts";
 import {
   evaluateRevisionTrust,
   renderSanitizedBodyWithVerifiedWitness,
@@ -615,6 +616,7 @@ function executeWriteAheadUserCommit(
     readonly tags: readonly string[];
     readonly meta: MemoryEntryMetaV1;
     readonly validity: NoteRevisionRecord["validity"];
+    readonly trustTier?: TrustTier;
     readonly recordTrustedDecision: boolean;
     readonly intent: "observe" | "replace";
     readonly targetRevisionId?: string | null;
@@ -869,6 +871,13 @@ function executeWriteAheadUserCommit(
     const stream = repo.getStreamEpoch(coords)!;
     const persistedMeta: MemoryEntryMetaV1 = { ...params.meta, requestDigest };
     const serializedDetail = appendMemoryEntryMeta(params.detail, persistedMeta);
+    const resolvedTrustTier: TrustTier =
+      params.trustTier ??
+      (params.validity === "proposed"
+        ? tierForNewRevision("proposal")
+        : params.validity === "disputed"
+          ? tierForNewRevision("disputed")
+          : tierForNewRevision("user_confirmed"));
     const rev: NoteRevisionRecord = {
       revisionId: revId,
       parentRevisionId: params.targetRevisionId ?? null,
@@ -886,6 +895,7 @@ function executeWriteAheadUserCommit(
       },
       applicability: params.conditions,
       validity: params.validity,
+      trustTier: resolvedTrustTier,
       ...(params.counterexample ? { counterexample: params.counterexample } : {}),
       provenance: {
         sourceKind: "chat",
@@ -1328,6 +1338,7 @@ function executeWriteAheadVerifiedCommit(
       },
       applicability: conditions,
       validity: "supported_in_context",
+      trustTier: tierForNewRevision("authorized_witness"),
       provenance: {
         sourceKind: "tool_result",
         sourceRef: `tool-exec://${eventId}`,
@@ -1664,6 +1675,9 @@ export function createTrustedHostCapabilities(
             : {}),
         },
         validity: req.markDisputed ? "disputed" : "supported_in_context",
+        trustTier: req.markDisputed
+          ? tierForNewRevision("disputed", targetRev.trustTier)
+          : tierForNewRevision("user_confirmed"),
         recordTrustedDecision: true,
         intent: "replace",
         targetRevisionId: targetRev.revisionId,
@@ -1693,7 +1707,7 @@ export function createTrustedHostCapabilities(
       } finally {
         handle.close();
       }
-      if (!targetRev || targetRev.validity !== "proposed") {
+      if (!targetRev || (targetRev.validity !== "proposed" && targetRev.trustTier !== "auto")) {
         return failWrite("target_not_proposed");
       }
       return executeWriteAheadUserCommit(sealed, {
@@ -2122,6 +2136,7 @@ export function createTrustedHostCapabilities(
           },
           applicability: conditions,
           validity: "supported_in_context",
+          trustTier: tierForNewRevision("authorized_witness"),
           provenance: {
             sourceKind: req.sourceKind,
             sourceRef: `${req.boundObjectId.trim()}@${req.boundObjectVersion.trim()}`,

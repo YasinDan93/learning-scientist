@@ -12,8 +12,11 @@ import type {
 } from "../../../adapter-contract/contracts.ts";
 import { encodeUserPromptSubmitDecision } from "../../../adapter-contract/hook-emission.ts";
 import { normalizeCodexUserPromptSubmit } from "../../../adapters/codex/user-prompt-submit.ts";
-import { MAX_CONTEXT_BYTES } from "../../../domain/delivery-snapshot.ts";
 import { recallTagsForPrompt } from "../../extraction/recall-tags.ts";
+import {
+  clampContextBudgetBytes,
+  composeHookInjection,
+} from "../../session/recall-pipeline.ts";
 import { runKernelBackedHostTurn } from "../../session/reopen-and-host-turn.ts";
 import { loadM2Sidecar } from "../../session/sidecar.ts";
 import { openAuthorizedWorkspaceKernelReadOnly } from "../../session/workspace-store.ts";
@@ -30,6 +33,7 @@ export interface CodexHookRuntimeBinding extends TrustedHostBinding {
   readonly versionAssessment: HostVersionAssessmentV1;
   /** Byte budget for additionalContext; clamped to [0, MAX_CONTEXT_BYTES] (W-5). */
   readonly contextBudgetBytes?: number;
+  readonly tagTable?: boolean;
 }
 
 export interface CodexHookTurnResult {
@@ -153,13 +157,7 @@ export function isPathWithinWorkspace(rawCwd: string, rawWorkspace: string): boo
 }
 
 function resolveContextBudgetBytes(raw: unknown): number {
-  if (typeof raw !== "number" || !Number.isFinite(raw)) {
-    return MAX_CONTEXT_BYTES;
-  }
-  const floored = Math.floor(raw);
-  if (floored < 0) return 0;
-  if (floored > MAX_CONTEXT_BYTES) return MAX_CONTEXT_BYTES;
-  return floored;
+  return clampContextBudgetBytes(raw);
 }
 
 function emptyTurnResult(
@@ -261,6 +259,7 @@ export function createCodexHookRuntime(binding: CodexHookRuntimeBinding): CodexH
         const tags = recallTagsForPrompt(prompt);
         const deliveryId = codexDeliveryId(sessionId, turnId);
 
+        const includeTagTable = binding.tagTable === true;
         const ht = runKernelBackedHostTurn({
           workspace: binding.workspace,
           latest: prompt,
@@ -268,6 +267,7 @@ export function createCodexHookRuntime(binding: CodexHookRuntimeBinding): CodexH
           turnId: turnKey,
           deliveryId,
           budgetBytes: compileBudgetBytes,
+          ...(includeTagTable ? { includeTagCatalogue: true } : {}),
           principal: expectedPrincipal,
           workspaceObservation: binding.workspaceObservation,
           nowMs,
@@ -295,24 +295,41 @@ export function createCodexHookRuntime(binding: CodexHookRuntimeBinding): CodexH
             ? rawSent.slice(0, -1)
             : [...rawSent];
 
-        const additionalContext = withoutPrompt
+        const notesContext = withoutPrompt
           .join("\n")
           .split("\n")
           .filter((line) => line.trim().length > 0)
           .join("\n");
 
-        // Step 10: Empty context after stripping prompt.
-        if (additionalContext.length === 0) {
-          return emptyTurnResult("no_context", "no_context", turnKey);
+        // Step 10: Enforce clamped notes byte budget before composing optional tag table.
+        if (notesContext.length > 0 && Buffer.byteLength(notesContext, "utf8") > contextBudget) {
+          return emptyTurnResult("context_too_large", "context_budget_exceeded", turnKey);
         }
 
-        // Step 11: Enforce clamped additionalContext byte budget.
-        if (Buffer.byteLength(additionalContext, "utf8") > contextBudget) {
+        const composed = composeHookInjection({
+          notesContext,
+          tagCatalogue: ht.tagCatalogue,
+          budgetBytes: contextBudget,
+          includeTagTable,
+          workspace: binding.workspace,
+          principal: expectedPrincipal,
+          workspaceObservation: binding.workspaceObservation,
+          nowMs,
+        });
+
+        // Step 11: Empty context after composition.
+        if (composed.reason === "no_context") {
+          return emptyTurnResult("no_context", "no_context", turnKey);
+        }
+        if (Buffer.byteLength(composed.text, "utf8") > contextBudget) {
           return emptyTurnResult("context_too_large", "context_budget_exceeded", turnKey);
         }
 
         // Step 12: Emit frozen UserPromptSubmit hook JSON payload.
-        const emission = encodeUserPromptSubmitDecision({ kind: "inject", additionalContext });
+        const emission = encodeUserPromptSubmitDecision({
+          kind: "inject",
+          additionalContext: composed.text,
+        });
         if (emission.diagnosticCode !== null) {
           return {
             emission,
@@ -323,9 +340,9 @@ export function createCodexHookRuntime(binding: CodexHookRuntimeBinding): CodexH
         }
         return {
           emission,
-          reason: "injected",
+          reason: composed.reason,
           turnKey,
-          deliveryId,
+          deliveryId: composed.reason === "injected" ? deliveryId : null,
         };
       } catch {
         return emptyTurnResult("internal_error", "internal_error", turnKey);

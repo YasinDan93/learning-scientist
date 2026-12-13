@@ -129,6 +129,7 @@ function publishRevision(
     },
     applicability: "Within this project.",
     validity: opts.validity,
+    trustTier: opts.validity === "proposed" ? "proposal" : "confirmed",
     provenance: {
       sourceKind: "chat",
       sourceRef: `test://${eventId}`,

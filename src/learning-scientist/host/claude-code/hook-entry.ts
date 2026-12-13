@@ -38,6 +38,7 @@ export interface ClaudeHookConfig {
   readonly authenticatedPrincipal: string;
   readonly claudeCodeVersion: string;
   readonly contextBudgetBytes?: number;
+  readonly tagTable?: boolean;
   readonly auditLog?: string;
   readonly storageRoot?: string;
 }
@@ -89,6 +90,7 @@ const ALLOWED_CONFIG_KEYS = new Set<string>([
   "authenticatedPrincipal",
   "claudeCodeVersion",
   "contextBudgetBytes",
+  "tagTable",
   "auditLog",
   "storageRoot",
 ]);
@@ -233,6 +235,14 @@ export function loadClaudeHookConfig(
       contextBudgetBytes = rawBudget;
     }
 
+    let tagTable: boolean | undefined;
+    if (Object.prototype.hasOwnProperty.call(parsed, "tagTable")) {
+      if (typeof parsed.tagTable !== "boolean") {
+        return configInvalid();
+      }
+      tagTable = parsed.tagTable;
+    }
+
     let auditLog: string | undefined;
     let checkedAudit: { readonly real: string; readonly anchored: string } | null = null;
     if (Object.prototype.hasOwnProperty.call(parsed, "auditLog")) {
@@ -280,6 +290,7 @@ export function loadClaudeHookConfig(
       authenticatedPrincipal: rawPrincipal,
       claudeCodeVersion: rawVersion,
       ...(contextBudgetBytes !== undefined ? { contextBudgetBytes } : {}),
+      ...(tagTable !== undefined ? { tagTable } : {}),
       ...(auditLog !== undefined ? { auditLog } : {}),
       ...(storageRoot !== undefined ? { storageRoot } : {}),
     };
@@ -410,6 +421,7 @@ export function runClaudeHookEntry(input: ClaudeHookEntryInput): ClaudeHookEntry
             ...(config.contextBudgetBytes !== undefined
               ? { contextBudgetBytes: config.contextBudgetBytes }
               : {}),
+            ...(config.tagTable !== undefined ? { tagTable: config.tagTable } : {}),
             workspaceObservation: input.workspaceObservation,
             now: () => nowMs,
           });
@@ -459,6 +471,7 @@ export function runClaudeHookEntry(input: ClaudeHookEntryInput): ClaudeHookEntry
             ...(config.contextBudgetBytes !== undefined
               ? { contextBudgetBytes: config.contextBudgetBytes }
               : {}),
+            ...(config.tagTable !== undefined ? { tagTable: config.tagTable } : {}),
             workspaceObservation: input.workspaceObservation,
             now: () => nowMs,
           });

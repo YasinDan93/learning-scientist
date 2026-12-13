@@ -9,6 +9,7 @@ import {
   type PrincipleFourSlotPayload,
   type WorkedErrorPayload,
 } from "../core/entry-taxonomy.ts";
+import { tierForNewRevision } from "../core/trust-tier.ts";
 import {
   PROTOCOL_SCHEMA_VERSION,
   syncCanonicalSha256,
@@ -198,6 +199,7 @@ export function proposeEntry(input: ProposeEntryInput): ProposeEntryResult {
       },
       applicability: conditions,
       validity: "proposed",
+      trustTier: tierForNewRevision("proposal"),
       provenance: {
         sourceKind: "chat",
         sourceRef: `proposal-event://${input.eventId.trim()}`,

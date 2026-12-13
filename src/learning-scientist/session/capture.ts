@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { evaluateArtifactAttribution } from "../artifacts/attribution.ts";
+import { tierForNewRevision } from "../core/trust-tier.ts";
 import type { ExtractedLinearRate } from "../extraction/legacy-rate-extractor.ts";
 import { extractRateFromPlainText } from "../extraction/multilingual-rate.ts";
 import {
@@ -304,6 +305,7 @@ export function runLearningCapture(input: LearningCaptureInput): {
           },
           applicability: `disputed source arithmetic (${applicabilityText})`,
           validity: "disputed",
+          trustTier: tierForNewRevision("disputed", priorRev?.trustTier),
           counterexample: rate.contradictoryCheck ?? reasonLabel,
           provenance: {
             sourceKind: "chat",
@@ -404,6 +406,7 @@ export function runLearningCapture(input: LearningCaptureInput): {
           },
           applicability: `unverified hypothesis (${applicabilityText})`,
           validity: "proposed",
+          trustTier: tierForNewRevision("proposal"),
           provenance: {
             sourceKind: "chat",
             sourceRef: `host-event://${msg.eventId}`,
@@ -541,6 +544,7 @@ export function runLearningCapture(input: LearningCaptureInput): {
           },
           applicability: `conflicting independent observation (${applicabilityText})`,
           validity: "disputed",
+          trustTier: tierForNewRevision("disputed", priorRev.trustTier),
           counterexample: `${rate.rate} ${rate.outputUnit}s/${rate.inputUnit} vs ${counterpartRule?.rate} ${rate.outputUnit}s/${rate.inputUnit}`,
           provenance: {
             sourceKind: "chat",
@@ -687,6 +691,7 @@ export function runLearningCapture(input: LearningCaptureInput): {
         },
         applicability: applicabilityText,
         validity: "supported_in_context",
+        trustTier: tierForNewRevision("user_confirmed"),
         provenance: {
           sourceKind: "chat",
           sourceRef: `host-event://${msg.eventId}`,
@@ -1020,6 +1025,7 @@ export function runArtifactLearningCapture(input: ArtifactLearningCaptureInput):
       },
       applicability: `Bound to ${input.object}@${input.version}`,
       validity: "supported_in_context",
+      trustTier: tierForNewRevision("authorized_witness"),
       provenance: {
         sourceKind: "code",
         sourceRef: `${input.object}@${input.version}`,

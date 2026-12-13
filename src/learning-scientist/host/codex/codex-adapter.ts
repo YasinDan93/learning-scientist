@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { HostVersionAssessmentV1 } from "../../../adapter-contract/contracts.ts";
 import { normalizeCodexUserPromptSubmit } from "../../../adapters/codex/user-prompt-submit.ts";
 import { sanitizeLegacyWitnessLinesOnly } from "../../core/proof-tiers.ts";
+import type { TagCatalogueEntry } from "../../core/tag-catalogue.ts";
 import type { CompiledNoteSegment, CompiledPacketPayload, ScientistKernel } from "../../kernel.ts";
 import {
   PROTOCOL_SCHEMA_VERSION,
   syncCanonicalSha256,
+  type DurableScope,
   type HostCapabilityMode,
   type ObservedVisibility,
+  type RecallLevel,
   type UsageMeasurement,
   type WorkspaceCoordinates,
 } from "../../store/types.ts";
@@ -384,7 +387,9 @@ export class CodexHostAdapter {
     readonly deliveryId?: string;
     readonly latest: string;
     readonly tags: readonly string[];
+    readonly read?: { readonly claimKey: string; readonly scope?: DurableScope; readonly level: RecallLevel };
     readonly budgetBytes: number;
+    readonly includeTagCatalogue?: boolean;
     readonly usage?: UsageMeasurement;
     /** Optional final host-side transform (e.g. per-reader fading or visible team instructions) bound into the durable receipt! */
     readonly transformSent?: (
@@ -402,6 +407,9 @@ export class CodexHostAdapter {
         readonly indexOnlyRevisionIds: readonly string[];
         readonly cueOnlyRevisionIds: readonly string[];
         readonly deliveredEntryByRevisionId: ReadonlyMap<string, string>;
+        readonly readStatus?: "delivered" | "limited" | "unavailable";
+        readonly readRevisionId?: string | null;
+        readonly tagCatalogue?: readonly TagCatalogueEntry[];
       }
     | {
         readonly status: "denied" | "revoked" | "unavailable" | "unsupported" | "mandatory_overflow" | "conflict";
@@ -429,7 +437,9 @@ export class CodexHostAdapter {
       deliveryId: input.deliveryId,
       input: input.latest,
       tags: input.tags,
+      ...(input.read !== undefined ? { read: input.read } : {}),
       budgetBytes: input.budgetBytes,
+      ...(input.includeTagCatalogue === true ? { includeTagCatalogue: true } : {}),
       usage: input.usage ?? "unknown",
       renderHostPayload: (ready, mode) => {
         const base = renderCompiledPacketForHost(ready.payload, mode);
@@ -536,6 +546,24 @@ export class CodexHostAdapter {
     };
     this.receipts.push(observation);
 
+    let readFields: {
+      readonly readStatus: "delivered" | "limited" | "unavailable";
+      readonly readRevisionId: string | null;
+    } | null = null;
+    if (input.read !== undefined) {
+      const rawStatus = compiled.readStatus ?? "unavailable";
+      const rawRevId = compiled.readRevisionId ?? null;
+      if (rawStatus === "delivered" || rawStatus === "limited") {
+        if (rawRevId !== null && !structuredDelivery.deliveredRevisionIds.includes(rawRevId)) {
+          readFields = { readStatus: "limited", readRevisionId: null };
+        } else {
+          readFields = { readStatus: rawStatus, readRevisionId: rawRevId };
+        }
+      } else {
+        readFields = { readStatus: "unavailable", readRevisionId: null };
+      }
+    }
+
     return {
       status: "ready",
       packetId: compiled.packetId,
@@ -545,6 +573,8 @@ export class CodexHostAdapter {
       indexOnlyRevisionIds: structuredDelivery.indexOnlyRevisionIds,
       cueOnlyRevisionIds: structuredDelivery.cueOnlyRevisionIds,
       deliveredEntryByRevisionId: structuredDelivery.deliveredEntryByRevisionId,
+      ...(readFields !== null ? readFields : {}),
+      ...(compiled.tagCatalogue !== undefined ? { tagCatalogue: compiled.tagCatalogue } : {}),
     };
   }
 

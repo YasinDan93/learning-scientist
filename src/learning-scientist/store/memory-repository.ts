@@ -15,24 +15,38 @@ import {
   type RevisionTrustEvaluation,
   type ScopedExecutionReceipt,
 } from "../core/proof-tiers.ts";
+import { trustTierPrecedence } from "../core/trust-tier.ts";
 import {
   validateSupersessionActiveHead,
   validateSupersessionPreConflict,
 } from "../core/supersession.ts";
 import {
+  assertValidFinalizedWritesJson,
   checkSourceGrantForDelivery,
   extractBoundPathsFromArtifactBindings,
+  hasPendingConsolidationPlan,
   isPathWithinAllowedPrefixes,
+  mergeNormalizedRawTags,
+  selectLowerRawSourceTrust,
+  validateAndNormalizeRevisionForStorage,
   validateGrantRecord,
+  type BeginConsolidationRunInput,
+  type BeginConsolidationRunResult,
   type ClaimIngestSequenceInput,
   type ClaimIngestSequenceResult,
   type EraseRevisionResult,
+  type FinalizeConsolidationRunResult,
   type GrantValidationInput,
   type GrantValidationResult,
   type InvalidateEvidenceInput,
   type InvalidateEvidenceResult,
+  type ListConsolidationRunsOptions,
+  type MarkConsolidationRunRevertedInput,
+  type MarkConsolidationRunRevertedResult,
   type MarkTurnExpiredResult,
   type ReadViewHandle,
+  type RecordConsolidationRunInput,
+  type RecordConsolidationRunResult,
   type RecordDeliveryResult,
   type RepositoryReadMetrics,
   type RevertNoteRequest,
@@ -45,6 +59,9 @@ import {
   type SettlementCommitRequest,
   type SettlementCommitResult,
   type SourceGrantDeliveryContext,
+  type UpdateRawPointerInput,
+  type UpsertRawItemInput,
+  type UpsertRawItemResult,
 } from "./repository.ts";
 import {
   PROTOCOL_SCHEMA_VERSION,
@@ -55,6 +72,7 @@ import {
   validateCoordinates,
   type CommitReceiptRecord,
   type ConflictRecord,
+  type ConsolidationRunRecord,
   type DeliveryReceiptRecord,
   type DurableScope,
   type EvidenceEdgeRecord,
@@ -62,10 +80,14 @@ import {
   type GrantPurpose,
   type GrantRecord,
   type IngestedEventMeta,
+  type NoteCorrectionRecord,
+  type NoteLinkRecord,
   type NoteRevisionRecord,
   type PendingReplayStub,
+  type RawItemRecord,
   type RecallLevel,
   type RecallLifecycleRecord,
+  type RecentCorrectionSummary,
   type SnapshotRecord,
   type StreamEpochRecord,
   type WorkspaceAnchor,
@@ -108,6 +130,11 @@ export class InMemoryScientistRepository implements ScientistRepository {
   private readonly deliveryReceiptsById = new Map<string, { readonly receipt: DeliveryReceiptRecord; readonly digest: string }>();
   private readonly deliveryReceiptIdsByStream = new Map<string, string[]>();
   private readonly conflictsByStream = new Map<string, ConflictRecord[]>();
+  private readonly rawItemsById = new Map<string, RawItemRecord>();
+  private readonly rawIdByNamespaceHash = new Map<string, string>();
+  private readonly noteLinksByUniqueKey = new Map<string, NoteLinkRecord>();
+  private readonly noteCorrectionsByRevision = new Map<string, NoteCorrectionRecord[]>();
+  private readonly consolidationRunsByKey = new Map<string, ConsolidationRunRecord>();
   private readonly readerPins = new Map<string, { readonly coordsKey: string; readonly snapshotRevision: number }>();
   private nextPinSeq = 1;
   private cueReads = 0;
@@ -471,6 +498,7 @@ export class InMemoryScientistRepository implements ScientistRepository {
     readonly requiredDeliveryPurposes?: readonly GrantPurpose[];
     readonly destination?: string;
     readonly allowedScopes?: readonly DurableScope[];
+    readonly excludeSourceRef?: string;
     readonly nowMs: number;
   }):
     | { readonly ok: true; readonly view: ReadViewHandle }
@@ -562,7 +590,7 @@ export class InMemoryScientistRepository implements ScientistRepository {
       return (
         target !== undefined &&
         target.projectNamespace === input.coords.projectNamespace &&
-        target.validity === "proposed"
+        (target.validity === "proposed" || target.trustTier === "auto")
       );
     };
 
@@ -571,10 +599,13 @@ export class InMemoryScientistRepository implements ScientistRepository {
       const rev = this.revisions.get(revId);
       const lc = this.lifecycles.get(revId);
       if (!rev || !lc || !canReadRevision(rev, lc)) continue;
+      if (input.excludeSourceRef !== undefined && rev.provenance.sourceRef === input.excludeSourceRef) {
+        continue;
+      }
       if (isProposalRejection(rev)) continue;
       const sk = `${rev.scope}\u0000${rev.claimKey}`;
       const existing = activeByScopeKey.get(sk);
-      if (existing && existing.validity !== "proposed" && rev.validity === "proposed") {
+      if (existing && trustTierPrecedence(rev.trustTier) < trustTierPrecedence(existing.trustTier)) {
         continue;
       }
       activeByScopeKey.set(sk, rev);
@@ -583,7 +614,11 @@ export class InMemoryScientistRepository implements ScientistRepository {
 
     const supersededIds = new Set<string>();
     for (const rev of this.revisions.values()) {
-      if (rev.projectNamespace === input.coords.projectNamespace && rev.supersededTargetRevisionId) {
+      if (
+        rev.projectNamespace === input.coords.projectNamespace &&
+        rev.supersededTargetRevisionId &&
+        (input.excludeSourceRef === undefined || rev.provenance.sourceRef !== input.excludeSourceRef)
+      ) {
         supersededIds.add(rev.supersededTargetRevisionId);
       }
     }
@@ -608,7 +643,10 @@ export class InMemoryScientistRepository implements ScientistRepository {
 
     const projectRevisions: NoteRevisionRecord[] = [];
     for (const rev of this.revisions.values()) {
-      if (rev.projectNamespace === input.coords.projectNamespace) {
+      if (
+        rev.projectNamespace === input.coords.projectNamespace &&
+        (input.excludeSourceRef === undefined || rev.provenance.sourceRef !== input.excludeSourceRef)
+      ) {
         projectRevisions.push(rev);
       }
     }
@@ -626,12 +664,14 @@ export class InMemoryScientistRepository implements ScientistRepository {
         activeByScopeKey.set(sk, rev);
         continue;
       }
-      if (existing.validity === "proposed" && rev.validity !== "proposed") {
+      const existingRank = trustTierPrecedence(existing.trustTier);
+      const revRank = trustTierPrecedence(rev.trustTier);
+      if (revRank > existingRank) {
         activeByScopeKey.set(sk, rev);
         fromSnapshotKeys.delete(sk);
         continue;
       }
-      if (rev.validity === "proposed" && existing.validity !== "proposed") {
+      if (revRank < existingRank) {
         continue;
       }
       if (!fromSnapshotKeys.has(sk)) {
@@ -651,6 +691,7 @@ export class InMemoryScientistRepository implements ScientistRepository {
         claimKey: rev.claimKey,
         kind: rev.kind,
         validity: rev.validity,
+        trustTier: rev.trustTier,
         label: rev.effectiveContent.label,
         tags: [...rev.effectiveContent.tags],
         applicability: rev.applicability,
@@ -1332,25 +1373,42 @@ export class InMemoryScientistRepository implements ScientistRepository {
       }
     }
 
+    // 10b. Validate ALL incoming revisions atomically BEFORE mutating any in-memory maps.
+    const preparedRevisions: NoteRevisionRecord[] = [];
+    for (const rev of request.newRevisions) {
+      const normalized = validateAndNormalizeRevisionForStorage(rev);
+      const projectedStrategy =
+        rev.strategy ?? projectEntryTrustHeaderFromDetail(rev.effectiveContent.detail);
+      const cloned = structuredClone(rev);
+      preparedRevisions.push({
+        ...cloned,
+        ...(projectedStrategy !== null && rev.strategy === undefined ? { strategy: projectedStrategy } : {}),
+        level: normalized.level,
+        lang: normalized.lang,
+        contentHash: normalized.contentHash,
+      });
+    }
+
+    for (const storedRev of preparedRevisions) {
+      const lc = lifecycleByRev.get(storedRev.revisionId)!;
+      if (lc.mandatory && storedRev.trustTier !== "confirmed") {
+        throw new Error("lifecycle.mandatory_requires_confirmed_tier");
+      }
+    }
+
     // 11. Atomic in-memory commit.
     const prevSnapshot = this.getLatestSnapshot(request.coords);
     const activeSet = new Set<string>(prevSnapshot?.revisionSet ?? []);
     const depSet = new Set<string>(prevSnapshot?.dependencySet ?? []);
 
-    for (const rev of request.newRevisions) {
-      const projectedStrategy =
-        rev.strategy ?? projectEntryTrustHeaderFromDetail(rev.effectiveContent.detail);
-      const storedRev: NoteRevisionRecord =
-        projectedStrategy !== null && rev.strategy === undefined
-          ? { ...structuredClone(rev), strategy: projectedStrategy }
-          : structuredClone(rev);
-      this.revisions.set(rev.revisionId, storedRev);
-      const lc = lifecycleByRev.get(rev.revisionId)!;
-      this.lifecycles.set(rev.revisionId, structuredClone(lc));
-      if (rev.supersededTargetRevisionId) {
-        activeSet.delete(rev.supersededTargetRevisionId);
+    for (const storedRev of preparedRevisions) {
+      this.revisions.set(storedRev.revisionId, storedRev);
+      const lc = lifecycleByRev.get(storedRev.revisionId)!;
+      this.upsertLifecycleInTx(lc);
+      if (storedRev.supersededTargetRevisionId) {
+        activeSet.delete(storedRev.supersededTargetRevisionId);
       }
-      activeSet.add(rev.revisionId);
+      activeSet.add(storedRev.revisionId);
     }
     for (const qid of inheritedQuestionIds) {
       activeSet.add(qid);
@@ -1529,6 +1587,7 @@ export class InMemoryScientistRepository implements ScientistRepository {
         claimKey: rev.claimKey,
         kind: rev.kind,
         validity: rev.validity,
+        trustTier: rev.trustTier,
         sourceKind: rev.provenance.sourceKind,
         grantId: rev.grantId,
         grantGeneration: rev.grantGeneration,
@@ -1640,6 +1699,7 @@ export class InMemoryScientistRepository implements ScientistRepository {
         claimKey: rev.claimKey,
         kind: rev.kind,
         validity: rev.validity,
+        trustTier: rev.trustTier,
         sourceKind: rev.provenance.sourceKind,
         grantId: rev.grantId,
         grantGeneration: rev.grantGeneration,
@@ -1659,6 +1719,7 @@ export class InMemoryScientistRepository implements ScientistRepository {
         claimKey: rev.claimKey,
         kind: rev.kind,
         validity: rev.validity,
+        trustTier: rev.trustTier,
         sourceKind: rev.provenance.sourceKind,
         grantId: rev.grantId,
         grantGeneration: rev.grantGeneration,
@@ -1693,6 +1754,7 @@ export class InMemoryScientistRepository implements ScientistRepository {
       claimKey: rev.claimKey,
       kind: rev.kind,
       validity: rev.validity,
+      trustTier: rev.trustTier,
       sourceKind: rev.provenance.sourceKind,
       grantId: rev.grantId,
       grantGeneration: rev.grantGeneration,
@@ -1811,14 +1873,23 @@ export class InMemoryScientistRepository implements ScientistRepository {
     }
 
     const replRev = request.replacementRevision;
+    const normalizedRepl = validateAndNormalizeRevisionForStorage(replRev);
     const projectedReplStrategy =
       replRev.strategy ?? projectEntryTrustHeaderFromDetail(replRev.effectiveContent.detail);
-    const storedReplRev: NoteRevisionRecord =
-      projectedReplStrategy !== null && replRev.strategy === undefined
-        ? { ...structuredClone(replRev), strategy: projectedReplStrategy }
-        : structuredClone(replRev);
+    const storedReplRev: NoteRevisionRecord = {
+      ...structuredClone(replRev),
+      ...(projectedReplStrategy !== null && replRev.strategy === undefined
+        ? { strategy: projectedReplStrategy }
+        : {}),
+      level: normalizedRepl.level,
+      lang: normalizedRepl.lang,
+      contentHash: normalizedRepl.contentHash,
+    };
+    if (request.replacementLifecycle.mandatory && storedReplRev.trustTier !== "confirmed") {
+      throw new Error("lifecycle.mandatory_requires_confirmed_tier");
+    }
     this.revisions.set(replRev.revisionId, storedReplRev);
-    this.lifecycles.set(request.replacementLifecycle.revisionId, structuredClone(request.replacementLifecycle));
+    this.upsertLifecycleInTx(request.replacementLifecycle);
     this.lifecycles.set(request.targetRevisionId, {
       ...targetLc,
       retentionState: "invalidated",
@@ -1888,7 +1959,7 @@ export class InMemoryScientistRepository implements ScientistRepository {
 
     return {
       status: "reverted",
-      newRevision: structuredClone(request.replacementRevision),
+      newRevision: structuredClone(storedReplRev),
       snapshot: structuredClone(snapshot),
       cacheGeneration,
     };
@@ -1935,6 +2006,15 @@ export class InMemoryScientistRepository implements ScientistRepository {
 
     this.revisions.delete(input.revisionId);
     this.evidenceByRevision.delete(input.revisionId);
+    this.noteCorrectionsByRevision.delete(input.revisionId);
+    for (const [linkKey, link] of this.noteLinksByUniqueKey.entries()) {
+      if (
+        link.sourceRevisionId === input.revisionId ||
+        link.targetRevisionId === input.revisionId
+      ) {
+        this.noteLinksByUniqueKey.delete(linkKey);
+      }
+    }
     this.scrubErasedRevisionFromConflicts(input.projectNamespace, input.revisionId);
 
     if (lc) {
@@ -2153,8 +2233,516 @@ export class InMemoryScientistRepository implements ScientistRepository {
     return structuredClone(list.filter((c) => c.status === "open"));
   }
 
+  putNoteCorrection(correction: NoteCorrectionRecord): void {
+    const list = this.noteCorrectionsByRevision.get(correction.revisionId) ?? [];
+    const filtered = list.filter((c) => c.correctionId !== correction.correctionId);
+    filtered.push(structuredClone(correction));
+    this.noteCorrectionsByRevision.set(correction.revisionId, filtered);
+  }
+
+  listNoteLinks(): readonly NoteLinkRecord[] {
+    return [...this.noteLinksByUniqueKey.values()].map((l) => structuredClone(l));
+  }
+
+  upsertRawItem(input: UpsertRawItemInput): UpsertRawItemResult {
+    const nsHashKey = `${input.projectNamespace}\u0000${input.contentHash}`;
+    const existingId = this.rawIdByNamespaceHash.get(nsHashKey);
+    if (existingId !== undefined) {
+      const existing = this.rawItemsById.get(existingId);
+      if (existing) {
+        const revivingFaded = existing.status === "faded";
+        if (revivingFaded && this.countOpenRawItems(input.projectNamespace) >= input.maxOpenItems) {
+          return { status: "ledger_full" };
+        }
+        const mergedTags = mergeNormalizedRawTags(existing.tags, input.tags);
+        const lowerTrust = selectLowerRawSourceTrust(existing.sourceTrust, input.sourceTrust);
+        const updated: RawItemRecord = {
+          ...existing,
+          status: revivingFaded ? "new" : existing.status,
+          tags: mergedTags,
+          sourceTrust: lowerTrust,
+          lastSeenAt: input.nowMs,
+        };
+        this.rawItemsById.set(existing.rawId, updated);
+        return {
+          status: "ok",
+          deduplicated: true,
+          item: structuredClone(updated),
+        };
+      }
+    }
+
+    if (this.countOpenRawItems(input.projectNamespace) >= input.maxOpenItems) {
+      return { status: "ledger_full" };
+    }
+
+    const normalizedTags = mergeNormalizedRawTags([], input.tags);
+    const created: RawItemRecord = {
+      rawId: input.rawId,
+      projectNamespace: input.projectNamespace,
+      sourceKind: input.sourceKind,
+      sourceTrust: input.sourceTrust,
+      contentHash: input.contentHash,
+      evidencePointer: input.evidencePointer,
+      pointerStatus: input.pointerStatus,
+      pointerCheckedAt: input.pointerCheckedAt,
+      tags: normalizedTags,
+      status: "new",
+      createdAt: input.nowMs,
+      lastSeenAt: input.nowMs,
+    };
+    this.rawItemsById.set(created.rawId, created);
+    this.rawIdByNamespaceHash.set(nsHashKey, created.rawId);
+    return {
+      status: "ok",
+      deduplicated: false,
+      item: structuredClone(created),
+    };
+  }
+
+  countOpenRawItems(projectNamespace: string): number {
+    let count = 0;
+    for (const item of this.rawItemsById.values()) {
+      if (
+        item.projectNamespace === projectNamespace &&
+        (item.status === "new" || item.status === "clustered")
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  listOpenRawItems(projectNamespace: string): readonly RawItemRecord[] {
+    const out: RawItemRecord[] = [];
+    for (const item of this.rawItemsById.values()) {
+      if (
+        item.projectNamespace === projectNamespace &&
+        (item.status === "new" || item.status === "clustered")
+      ) {
+        out.push(structuredClone(item));
+      }
+    }
+    out.sort(
+      (a, b) => a.createdAt - b.createdAt || (a.rawId < b.rawId ? -1 : a.rawId > b.rawId ? 1 : 0),
+    );
+    return out;
+  }
+
+  getRawItemsByIds(projectNamespace: string, rawIds: readonly string[]): readonly RawItemRecord[] {
+    const out: RawItemRecord[] = [];
+    const wanted = new Set(rawIds);
+    for (const item of this.rawItemsById.values()) {
+      if (item.projectNamespace === projectNamespace && wanted.has(item.rawId)) {
+        out.push(structuredClone(item));
+      }
+    }
+    out.sort(
+      (a, b) => a.createdAt - b.createdAt || (a.rawId < b.rawId ? -1 : a.rawId > b.rawId ? 1 : 0),
+    );
+    return out;
+  }
+
+  updateRawItemPointers(
+    projectNamespace: string,
+    updates: readonly UpdateRawPointerInput[],
+  ): void {
+    for (const u of updates) {
+      const existing = this.rawItemsById.get(u.rawId);
+      if (existing && existing.projectNamespace === projectNamespace) {
+        this.rawItemsById.set(u.rawId, {
+          ...existing,
+          pointerStatus: u.pointerStatus,
+          pointerCheckedAt: u.pointerCheckedAt,
+        });
+      }
+    }
+  }
+
+  fadeExpiredRawItems(projectNamespace: string, cutoffMs: number, _nowMs: number): number {
+    let count = 0;
+    for (const [rawId, item] of this.rawItemsById.entries()) {
+      if (
+        item.projectNamespace === projectNamespace &&
+        item.status === "new" &&
+        item.lastSeenAt < cutoffMs
+      ) {
+        this.rawItemsById.set(rawId, { ...item, status: "faded" });
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  recordCorrection(correction: NoteCorrectionRecord): void {
+    const list = this.noteCorrectionsByRevision.get(correction.revisionId) ?? [];
+    if (list.some((c) => c.correctionId === correction.correctionId)) {
+      return;
+    }
+    list.push(structuredClone(correction));
+    this.noteCorrectionsByRevision.set(correction.revisionId, list);
+  }
+
+  listCorrections(revisionId: string): readonly NoteCorrectionRecord[] {
+    const list = this.noteCorrectionsByRevision.get(revisionId) ?? [];
+    return [...list]
+      .sort(
+        (a, b) =>
+          b.correctedAt - a.correctedAt ||
+          (a.correctionId < b.correctionId ? 1 : a.correctionId > b.correctionId ? -1 : 0),
+      )
+      .map((c) => structuredClone(c));
+  }
+
+  listRecentCorrections(
+    projectNamespace: string,
+    limit: number,
+  ): readonly RecentCorrectionSummary[] {
+    const cap = Math.floor(limit);
+    if (!Number.isFinite(cap) || cap <= 0) {
+      return [];
+    }
+    const items: RecentCorrectionSummary[] = [];
+    for (const list of this.noteCorrectionsByRevision.values()) {
+      for (const c of list) {
+        const rev = this.revisions.get(c.revisionId);
+        const lc = this.lifecycles.get(c.revisionId);
+        if (
+          rev !== undefined &&
+          rev.projectNamespace === projectNamespace &&
+          lc !== undefined &&
+          lc.projectNamespace === projectNamespace &&
+          lc.retentionState === "active"
+        ) {
+          items.push({
+            correctionId: c.correctionId,
+            revisionId: c.revisionId,
+            claimKey: rev.claimKey,
+            field: c.field,
+            correctedText: c.correctedText,
+            reason: c.reason,
+            correctedAt: c.correctedAt,
+          });
+        }
+      }
+    }
+    items.sort(
+      (a, b) =>
+        b.correctedAt - a.correctedAt ||
+        (a.correctionId < b.correctionId ? -1 : a.correctionId > b.correctionId ? 1 : 0),
+    );
+    return items.slice(0, cap);
+  }
+
+  listProtectedFieldsByRevisions(
+    revisionIds: readonly string[],
+  ): ReadonlyMap<string, readonly string[]> {
+    const result = new Map<string, readonly string[]>();
+    const MAX_CHAIN_DEPTH = 128;
+    for (const startId of revisionIds) {
+      const decided = new Map<string, boolean>();
+      const visited = new Set<string>();
+      let cursor: string | null = startId;
+      let depth = 0;
+      while (cursor !== null && depth < MAX_CHAIN_DEPTH && !visited.has(cursor)) {
+        visited.add(cursor);
+        depth += 1;
+        const corrs = this.listCorrections(cursor);
+        for (const c of corrs) {
+          if (!decided.has(c.field)) {
+            decided.set(c.field, c.protected);
+          }
+        }
+        const rev = this.revisions.get(cursor);
+        cursor = rev ? (rev.supersededTargetRevisionId ?? rev.parentRevisionId ?? null) : null;
+      }
+      const fields: string[] = [];
+      for (const [field, isProt] of decided.entries()) {
+        if (isProt) fields.push(field);
+      }
+      if (fields.length > 0) {
+        fields.sort();
+        result.set(startId, fields);
+      }
+    }
+    return result;
+  }
+
+  listLinksBySourceRevisions(
+    revisionIds: readonly string[],
+  ): ReadonlyMap<string, readonly NoteLinkRecord[]> {
+    const wanted = new Set(revisionIds);
+    const grouped = new Map<string, NoteLinkRecord[]>();
+    for (const link of this.noteLinksByUniqueKey.values()) {
+      if (!wanted.has(link.sourceRevisionId)) continue;
+      const list = grouped.get(link.sourceRevisionId) ?? [];
+      list.push(structuredClone(link));
+      grouped.set(link.sourceRevisionId, list);
+    }
+    for (const list of grouped.values()) {
+      list.sort(
+        (a, b) =>
+          a.createdAt - b.createdAt || (a.linkId < b.linkId ? -1 : a.linkId > b.linkId ? 1 : 0),
+      );
+    }
+    return grouped;
+  }
+
+  listSupersedingRevisions(
+    projectNamespace: string,
+    targetRevisionId: string,
+  ): readonly NoteRevisionRecord[] {
+    const out: NoteRevisionRecord[] = [];
+    for (const rev of this.revisions.values()) {
+      if (
+        rev.projectNamespace === projectNamespace &&
+        rev.supersededTargetRevisionId === targetRevisionId
+      ) {
+        out.push(structuredClone(rev));
+      }
+    }
+    out.sort(
+      (a, b) =>
+        a.createdAt - b.createdAt ||
+        (a.revisionId < b.revisionId ? -1 : a.revisionId > b.revisionId ? 1 : 0),
+    );
+    return out;
+  }
+
+  getRevisionSummaries(revisionIds: readonly string[]): ReadonlyMap<string, string> {
+    const result = new Map<string, string>();
+    for (const revId of revisionIds) {
+      const rev = this.revisions.get(revId);
+      if (rev) {
+        result.set(revId, rev.effectiveContent.summary);
+      }
+    }
+    return result;
+  }
+
+  getConsolidationRun(
+    projectNamespace: string,
+    runId: string,
+  ): ConsolidationRunRecord | null {
+    const key = `${projectNamespace}\u0000${runId}`;
+    const existing = this.consolidationRunsByKey.get(key);
+    return existing ? structuredClone(existing) : null;
+  }
+
+  listConsolidationRuns(
+    projectNamespace: string,
+    options?: ListConsolidationRunsOptions,
+  ): readonly ConsolidationRunRecord[] {
+    const out: ConsolidationRunRecord[] = [];
+    for (const run of this.consolidationRunsByKey.values()) {
+      if (run.projectNamespace !== projectNamespace) continue;
+      if (options?.sinceMs !== undefined && !(run.createdAt > options.sinceMs)) continue;
+      out.push(structuredClone(run));
+    }
+    out.sort(
+      (a, b) =>
+        b.createdAt - a.createdAt || (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0),
+    );
+    if (options?.limit !== undefined && out.length > options.limit) {
+      return out.slice(0, options.limit);
+    }
+    return out;
+  }
+
+  markConsolidationRunReverted(
+    input: MarkConsolidationRunRevertedInput,
+  ): MarkConsolidationRunRevertedResult {
+    const key = `${input.projectNamespace}\u0000${input.runId}`;
+    const existing = this.consolidationRunsByKey.get(key);
+    if (!existing) {
+      return { status: "not_found", restoredRawIds: [] };
+    }
+    if (existing.revertedAt !== null) {
+      return { status: "already_reverted", restoredRawIds: [] };
+    }
+
+    const consumedElsewhere = new Set<string>();
+    for (const other of this.consolidationRunsByKey.values()) {
+      if (other.projectNamespace !== input.projectNamespace) continue;
+      if (other.runId === input.runId || other.revertedAt !== null) continue;
+      try {
+        const parsed = JSON.parse(other.writesJson) as {
+          rawTransitions?: readonly { readonly rawId?: unknown }[];
+        };
+        if (Array.isArray(parsed?.rawTransitions)) {
+          for (const t of parsed.rawTransitions) {
+            if (typeof t?.rawId === "string") {
+              consumedElsewhere.add(t.rawId);
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed historic writesJson rows.
+      }
+    }
+
+    const restoredRawIds: string[] = [];
+    for (const rawId of [...new Set(input.restoreRawIds)].sort()) {
+      if (consumedElsewhere.has(rawId)) continue;
+      const item = this.rawItemsById.get(rawId);
+      if (item && item.projectNamespace === input.projectNamespace) {
+        this.rawItemsById.set(rawId, { ...item, status: "new" });
+        restoredRawIds.push(rawId);
+      }
+    }
+
+    this.consolidationRunsByKey.set(key, {
+      ...existing,
+      revertedAt: input.revertedAt,
+    });
+    return { status: "reverted", restoredRawIds };
+  }
+
+  recordConsolidationRun(
+    input: RecordConsolidationRunInput,
+  ): RecordConsolidationRunResult {
+    const key = `${input.run.projectNamespace}\u0000${input.run.runId}`;
+    const existing = this.consolidationRunsByKey.get(key);
+    if (existing) {
+      return { status: "already_recorded", run: structuredClone(existing) };
+    }
+
+    for (const link of input.links) {
+      const linkKey = `${link.sourceRevisionId}\u0000${link.targetRevisionId}\u0000${link.kind}`;
+      if (!this.noteLinksByUniqueKey.has(linkKey)) {
+        this.noteLinksByUniqueKey.set(linkKey, structuredClone(link));
+      }
+    }
+
+    for (const t of input.rawTransitions) {
+      const existingRaw = this.rawItemsById.get(t.rawId);
+      if (existingRaw && existingRaw.projectNamespace === input.run.projectNamespace) {
+        this.rawItemsById.set(t.rawId, {
+          ...existingRaw,
+          status: t.to,
+          lastSeenAt: input.nowMs,
+        });
+      }
+    }
+
+    const stored = structuredClone(input.run);
+    this.consolidationRunsByKey.set(key, stored);
+    return { status: "recorded", run: structuredClone(stored) };
+  }
+
+  beginConsolidationRun(
+    input: BeginConsolidationRunInput,
+  ): BeginConsolidationRunResult {
+    if (!hasPendingConsolidationPlan(input.run.writesJson)) {
+      throw new Error("consolidation.begin_requires_pending_plan");
+    }
+    const key = `${input.run.projectNamespace}\u0000${input.run.runId}`;
+    const existing = this.consolidationRunsByKey.get(key);
+    if (existing) {
+      return { status: "already_recorded", run: structuredClone(existing) };
+    }
+
+    for (const g of input.guardRaw ?? []) {
+      const existingRaw = this.rawItemsById.get(g.rawId);
+      if (
+        !existingRaw ||
+        existingRaw.projectNamespace !== input.run.projectNamespace ||
+        existingRaw.status !== g.status
+      ) {
+        return { status: "raw_changed" };
+      }
+    }
+
+    for (const t of input.rawTransitions) {
+      const existingRaw = this.rawItemsById.get(t.rawId);
+      if (
+        !existingRaw ||
+        existingRaw.projectNamespace !== input.run.projectNamespace ||
+        existingRaw.status !== t.from
+      ) {
+        return { status: "raw_changed" };
+      }
+    }
+
+    for (const t of input.rawTransitions) {
+      const existingRaw = this.rawItemsById.get(t.rawId)!;
+      this.rawItemsById.set(t.rawId, {
+        ...existingRaw,
+        status: t.to,
+        lastSeenAt: input.nowMs,
+      });
+    }
+
+    for (const link of input.links) {
+      const linkKey = `${link.sourceRevisionId}\u0000${link.targetRevisionId}\u0000${link.kind}`;
+      if (!this.noteLinksByUniqueKey.has(linkKey)) {
+        this.noteLinksByUniqueKey.set(linkKey, structuredClone(link));
+      }
+    }
+
+    const stored = structuredClone(input.run);
+    this.consolidationRunsByKey.set(key, stored);
+    return { status: "begun", run: structuredClone(stored) };
+  }
+
+  finalizeConsolidationRun(
+    projectNamespace: string,
+    runId: string,
+    writesJson: string,
+  ): FinalizeConsolidationRunResult {
+    assertValidFinalizedWritesJson(writesJson);
+    const key = `${projectNamespace}\u0000${runId}`;
+    const existing = this.consolidationRunsByKey.get(key);
+    if (!existing) {
+      return { status: "not_found" };
+    }
+    if (existing.revertedAt !== null || !hasPendingConsolidationPlan(existing.writesJson)) {
+      return { status: "not_pending", run: structuredClone(existing) };
+    }
+    const updated: ConsolidationRunRecord = {
+      ...existing,
+      writesJson,
+    };
+    this.consolidationRunsByKey.set(key, updated);
+    return { status: "finalized", run: structuredClone(updated) };
+  }
+
+  listPendingConsolidationRuns(
+    projectNamespace: string,
+  ): readonly ConsolidationRunRecord[] {
+    const out: ConsolidationRunRecord[] = [];
+    for (const run of this.consolidationRunsByKey.values()) {
+      if (
+        run.projectNamespace === projectNamespace &&
+        run.revertedAt === null &&
+        hasPendingConsolidationPlan(run.writesJson)
+      ) {
+        out.push(structuredClone(run));
+      }
+    }
+    out.sort(
+      (a, b) =>
+        a.createdAt - b.createdAt || (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0),
+    );
+    return out;
+  }
+
   close(): void {
     this.readerPins.clear();
+  }
+
+  private upsertLifecycleInTx(lc: RecallLifecycleRecord): void {
+    const existing = this.lifecycles.get(lc.revisionId);
+    if (existing?.retentionState === "erased") {
+      throw new Error("lifecycle.cannot_overwrite_erased_tombstone");
+    }
+    if (lc.mandatory) {
+      const rev = this.revisions.get(lc.revisionId);
+      if (!rev || rev.trustTier !== "confirmed") {
+        throw new Error("lifecycle.mandatory_requires_confirmed_tier");
+      }
+    }
+    this.lifecycles.set(lc.revisionId, structuredClone(lc));
   }
 
   private bumpCacheGeneration(projectNamespace: string): number {

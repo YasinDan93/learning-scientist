@@ -17,6 +17,7 @@ import {
 } from "../policies/retrieval-and-fading.ts";
 import { PROTOCOL_SCHEMA_VERSION } from "../store/types.ts";
 import { TeamGovernanceStore } from "../team/governance.ts";
+import { neutralizeNoticeLines } from "../core/injection-safety.ts";
 import {
   evaluateRevisionTrust,
   sanitizeLegacyWitnessLinesOnly,
@@ -346,7 +347,12 @@ export function runLearningSolve(input: LearningSolveInput): {
         }));
         if (candidateSegs.length === 0) {
           const withTeam = injectTeamEntriesWithBudget(entries, teamSegments, effectiveBudgetBytes);
-          return finalizeStructuredHostSent(withTeam);
+          const safeWithTeam = withTeam.map((entry) =>
+            entry.meta.kind === "latest"
+              ? entry
+              : { ...entry, text: neutralizeNoticeLines(entry.text) },
+          );
+          return finalizeStructuredHostSent(safeWithTeam);
         }
         const { tracker, downgradedChapterValidityByRevId } =
           ensureTrackerForDeliveredNotes(candidateSegs);
@@ -369,7 +375,12 @@ export function runLearningSolve(input: LearningSolveInput): {
           teamSegments,
           effectiveBudgetBytes,
         );
-        return finalizeStructuredHostSent(withTeam);
+        const safeWithTeam = withTeam.map((entry) =>
+          entry.meta.kind === "latest"
+            ? entry
+            : { ...entry, text: neutralizeNoticeLines(entry.text) },
+        );
+        return finalizeStructuredHostSent(safeWithTeam);
       },
     });
     const tracker = resolvedTracker ?? buildTrackerFromSidecar(sidecar);
@@ -445,10 +456,13 @@ export function runLearningSolve(input: LearningSolveInput): {
         return loadedSegmentsByRevId.get(seg.revisionId) ?? null;
       }
       const trust = trustByRevId.get(seg.revisionId);
+      const revForTier = repo.getRevision(seg.revisionId);
+      const isAutoTier = revForTier?.trustTier === "auto";
       const trustDemoted =
-        trust !== undefined &&
-        !trust.isLegacyRecord &&
-        (trust.demoted || trust.effectiveValidity === "proposed");
+        isAutoTier ||
+        (trust !== undefined &&
+          !trust.isLegacyRecord &&
+          (trust.demoted || trust.effectiveValidity === "proposed"));
       const deliveredEntry = deliveredEntryByRevId.get(seg.revisionId);
       const inlineDetailAlreadyDelivered =
         !indexOnlyRevIds.has(seg.revisionId) &&

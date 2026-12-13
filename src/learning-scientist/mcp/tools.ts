@@ -2,18 +2,37 @@
 // Purely erasable TypeScript (Node & Bun compatible). Zero regex literals. Strict permission wall.
 
 import { randomBytes } from "node:crypto";
+import {
+  DEFAULT_CONSOLIDATION_THRESHOLDS,
+  CONSOLIDATION_DEFAULT_MAX_RAW_ITEMS,
+} from "../consolidation/package.ts";
+import { isMcpRawKind, MCP_RAW_KINDS, type McpRawKind } from "../consolidation/raw-ledger.ts";
 import type { PrincipleFourSlotPayload, WorkedErrorPayload } from "../core/entry-taxonomy.ts";
-import { recallTagsForPrompt } from "../extraction/recall-tags.ts";
+import {
+  similarTagHints,
+  TAG_CATALOGUE_PAGE_SIZE,
+  type SimilarTagHint,
+} from "../core/tag-catalogue.ts";
 import { inspectEntryWithTrust, runOwnerConfiguredContainerCheck } from "../host/trusted-intake.ts";
 import type { ContainerProcessExecutor } from "../sandbox/container-runner.ts";
+import {
+  addRawItemForWorkspace,
+  prepareConsolidationForWorkspace,
+  submitConsolidationForWorkspace,
+} from "../session/consolidation.ts";
 import { inspectDecision, inspectExperience, readCheckpoint } from "../session/phase1c-ledger.ts";
 import { proposeEntry } from "../session/proposals.ts";
-import { runKernelBackedHostTurn } from "../session/reopen-and-host-turn.ts";
+import {
+  NO_AUTHORIZED_NOTEBOOK_HINT,
+  readOnlyGate,
+  runRecallPipeline,
+} from "../session/recall-pipeline.ts";
+import { listWorkspaceTagCatalogue } from "../session/reopen-and-host-turn.ts";
 import { defaultLearningStorageRoot, withLearningStorage } from "../session/storage-locator.ts";
-import { openAuthorizedWorkspaceKernelReadOnly } from "../session/workspace-store.ts";
 import type { LearningMcpConfig, LearningMcpWorkspaceBinding } from "./config.ts";
 
-const MAX_CONTEXT_BYTES = 2400;
+export { NO_AUTHORIZED_NOTEBOOK_HINT };
+
 const strS = (maxLength: number) => ({ type: "string", minLength: 1, maxLength });
 const objS = (properties: Record<string, unknown>, required?: readonly string[]) => ({
   type: "object",
@@ -22,10 +41,24 @@ const objS = (properties: Record<string, unknown>, required?: readonly string[])
   additionalProperties: false,
 });
 
-export type LearningMcpToolName = "ls_recall" | "ls_status" | "ls_inspect" | "ls_propose" | "ls_run_check";
+export type LearningMcpToolName =
+  | "ls_recall"
+  | "ls_tags"
+  | "ls_raw_add"
+  | "ls_consolidate"
+  | "ls_consolidate_submit"
+  | "ls_status"
+  | "ls_inspect"
+  | "ls_propose"
+  | "ls_run_check";
+
+export interface McpTextContentItem {
+  readonly type: "text";
+  readonly text: string;
+}
 
 export interface McpToolCallResult {
-  readonly content: readonly [{ readonly type: "text"; readonly text: string }];
+  readonly content: readonly [McpTextContentItem, ...McpTextContentItem[]];
   readonly structuredContent: Record<string, unknown>;
   readonly isError: boolean;
 }
@@ -54,7 +87,29 @@ interface ProposeArgs {
 }
 
 export type ValidatedToolCall =
-  | { readonly name: "ls_recall"; readonly args: { readonly query: string } }
+  | {
+      readonly name: "ls_recall";
+      readonly args: { readonly query: string; readonly tags?: readonly string[]; readonly expand?: string };
+    }
+  | { readonly name: "ls_tags"; readonly args: { readonly offset: number } }
+  | {
+      readonly name: "ls_raw_add";
+      readonly args: {
+        readonly kind: McpRawKind;
+        readonly text: string;
+        readonly tags?: readonly string[];
+        readonly pointer?: string;
+      };
+    }
+  | { readonly name: "ls_consolidate"; readonly args: { readonly maxRawItems: number } }
+  | {
+      readonly name: "ls_consolidate_submit";
+      readonly args: {
+        readonly packageId: string;
+        readonly rawIds: readonly string[];
+        readonly results: readonly unknown[];
+      };
+    }
   | { readonly name: "ls_status"; readonly args: { readonly decisionId?: string; readonly experienceRevisionId?: string; readonly problemClassId?: string } }
   | { readonly name: "ls_inspect"; readonly args: { readonly revisionId: string } }
   | { readonly name: "ls_propose"; readonly args: ProposeArgs }
@@ -67,9 +122,60 @@ export type ValidateToolCallResult =
 export const MCP_TOOLS = [
   {
     name: "ls_recall" as const,
-    description: "Recall project memory, checkpoints, and cautions relevant to a task query.",
-    inputSchema: objS({ query: strS(4096) }, ["query"]),
+    description:
+      "Recall project memory, checkpoints, and cautions relevant to a task query. Query with a few short keywords (identifiers, file types, topic words), also in the language the notes use. Pass expand with a note's claimKey to read that note at detail level. Every response appends a tag table of retrievable tags in this notebook when budget permits; if nothing relevant came back, pick fitting tags from the tag table (even in another language) and call ls_recall again with tags (or run learning-scientist recall from the command line). Call ls_tags if the tag table was truncated.",
+    inputSchema: objS(
+      {
+        query: strS(4096),
+        tags: { type: "array", maxItems: 16, items: strS(64) },
+        expand: strS(128),
+      },
+      ["query"],
+    ),
     annotations: { readOnlyHint: true, destructiveHint: false },
+  },
+  {
+    name: "ls_tags" as const,
+    description:
+      "List all retrievable tags and note counts in the authorized workspace notebook (paged, 200 per page). Use when the tag table in ls_recall is truncated.",
+    inputSchema: objS({ offset: { type: "integer", minimum: 0 } }),
+    annotations: { readOnlyHint: true, destructiveHint: false },
+  },
+  {
+    name: "ls_raw_add" as const,
+    description:
+      "Record a raw item's hash, tags, source kind, and optional pointer in the raw ledger without storing the text. Returns consolidation pressure.",
+    inputSchema: objS(
+      {
+        kind: { type: "string", enum: [...MCP_RAW_KINDS] },
+        text: strS(4096),
+        tags: { type: "array", maxItems: 16, items: strS(64) },
+        pointer: { type: "string", maxLength: 512 },
+      },
+      ["kind", "text"],
+    ),
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  },
+  {
+    name: "ls_consolidate" as const,
+    description:
+      "Build a deterministic read-only consolidation package for the oldest cluster of pending raw items, including related notes, tag table, guidance, and pressure.",
+    inputSchema: objS({ maxRawItems: { type: "integer", minimum: 1, maximum: 20 } }),
+    annotations: { readOnlyHint: true, destructiveHint: false },
+  },
+  {
+    name: "ls_consolidate_submit" as const,
+    description:
+      "Verify and deterministically commit consolidation results for a package as proposal-tier notes, links, raw item transitions, and an idempotent run record.",
+    inputSchema: objS(
+      {
+        packageId: strS(128),
+        rawIds: { type: "array", minItems: 1, maxItems: 20, items: strS(128) },
+        results: { type: "array", minItems: 1, maxItems: 10, items: { type: "object" } },
+      },
+      ["packageId", "rawIds", "results"],
+    ),
+    annotations: { readOnlyHint: false, destructiveHint: false },
   },
   {
     name: "ls_status" as const,
@@ -85,7 +191,8 @@ export const MCP_TOOLS = [
   },
   {
     name: "ls_propose" as const,
-    description: "Record an unverified proposal note for later user review.",
+    description:
+      "Record an unverified proposal note for later user review. Reuse existing tags from the tag table when they fit; if a proposed tag closely matches an existing tag, the response includes similarTags hints.",
     inputSchema: objS(
       {
         claimKey: strS(256),
@@ -131,7 +238,11 @@ export function listMcpTools(binding: LearningMcpWorkspaceBinding | null): reado
   ];
 }
 
-const RECALL_KEYS = new Set(["query"]);
+const RECALL_KEYS = new Set(["query", "tags", "expand"]);
+const TAGS_KEYS = new Set(["offset"]);
+const RAW_ADD_KEYS = new Set(["kind", "text", "tags", "pointer"]);
+const CONSOLIDATE_KEYS = new Set(["maxRawItems"]);
+const CONSOLIDATE_SUBMIT_KEYS = new Set(["packageId", "rawIds", "results"]);
 const STATUS_KEYS = new Set(["decisionId", "experienceRevisionId", "problemClassId"]);
 const INSPECT_KEYS = new Set(["revisionId"]);
 const RUN_CHECK_KEYS = new Set(["checkId"]);
@@ -209,12 +320,6 @@ function unknownKeyOf(obj: Record<string, unknown>, allowed: ReadonlySet<string>
   return null;
 }
 
-function clampContextBudget(raw: unknown): number {
-  if (typeof raw !== "number" || !Number.isFinite(raw)) return MAX_CONTEXT_BYTES;
-  const n = Math.floor(raw);
-  return n < 0 ? 0 : n > MAX_CONTEXT_BYTES ? MAX_CONTEXT_BYTES : n;
-}
-
 export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolCallResult {
   if (typeof name !== "string") return invalid("tool name must be a string");
   if (rawArgs !== undefined && !isObj(rawArgs)) return invalid("arguments must be an object");
@@ -224,7 +329,148 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
     const bad = unknownKeyOf(args, RECALL_KEYS);
     if (bad !== null) return invalid(`unknown argument ${bad}`);
     if (!validStr(args.query, 4096)) return invalid("query must be 1..4096 chars");
-    return { ok: true, call: { name, args: { query: args.query } } };
+    let tags: string[] | undefined;
+    if (hasOwn(args, "tags")) {
+      if (!Array.isArray(args.tags) || args.tags.length > 16) return invalid("tags must be <= 16 items");
+      tags = [];
+      for (const item of args.tags) {
+        if (!validStr(item, 64)) return invalid("each tag must be 1..64 chars");
+        if (hasForbiddenProposalText(item, false)) {
+          return invalid("tags contains disallowed control characters or internal markers");
+        }
+        tags.push(item);
+      }
+    }
+    let expand: string | undefined;
+    if (hasOwn(args, "expand")) {
+      if (
+        !validStr(args.expand, 128) ||
+        args.expand.trim() !== args.expand ||
+        hasForbiddenProposalText(args.expand, false)
+      ) {
+        return invalid("expand must be 1..128 non-blank chars without control characters");
+      }
+      expand = args.expand;
+    }
+    return {
+      ok: true,
+      call: {
+        name,
+        args: {
+          query: args.query,
+          ...(tags !== undefined ? { tags } : {}),
+          ...(expand !== undefined ? { expand } : {}),
+        },
+      },
+    };
+  }
+
+  if (name === "ls_tags") {
+    const bad = unknownKeyOf(args, TAGS_KEYS);
+    if (bad !== null) return invalid(`unknown argument ${bad}`);
+    let offset = 0;
+    if (hasOwn(args, "offset")) {
+      if (typeof args.offset !== "number" || !Number.isSafeInteger(args.offset) || args.offset < 0) {
+        return invalid("offset must be a non-negative integer");
+      }
+      offset = args.offset;
+    }
+    return { ok: true, call: { name, args: { offset } } };
+  }
+
+  if (name === "ls_raw_add") {
+    const bad = unknownKeyOf(args, RAW_ADD_KEYS);
+    if (bad !== null) return invalid(`unknown argument ${bad}`);
+    if (!isMcpRawKind(args.kind)) return invalid("kind must be a valid raw item kind");
+    if (!validStr(args.text, 4096) || args.text.trim().length === 0) {
+      return invalid("text must be 1..4096 non-blank chars");
+    }
+    let tags: string[] | undefined;
+    if (hasOwn(args, "tags")) {
+      if (!Array.isArray(args.tags) || args.tags.length > 16) return invalid("tags must be <= 16 items");
+      tags = [];
+      for (const item of args.tags) {
+        if (!validStr(item, 64)) return invalid("each tag must be 1..64 chars");
+        if (hasForbiddenProposalText(item, false)) {
+          return invalid("tags contains disallowed control characters or internal markers");
+        }
+        tags.push(item);
+      }
+    }
+    let pointer: string | undefined;
+    if (hasOwn(args, "pointer")) {
+      if (typeof args.pointer !== "string" || args.pointer.length > 512) {
+        return invalid("pointer must be <= 512 chars");
+      }
+      if (hasForbiddenProposalText(args.pointer, false)) {
+        return invalid("pointer contains disallowed control characters or internal markers");
+      }
+      pointer = args.pointer;
+    }
+    return {
+      ok: true,
+      call: {
+        name,
+        args: {
+          kind: args.kind,
+          text: args.text,
+          ...(tags !== undefined ? { tags } : {}),
+          ...(pointer !== undefined ? { pointer } : {}),
+        },
+      },
+    };
+  }
+
+  if (name === "ls_consolidate") {
+    const bad = unknownKeyOf(args, CONSOLIDATE_KEYS);
+    if (bad !== null) return invalid(`unknown argument ${bad}`);
+    let maxRawItems = CONSOLIDATION_DEFAULT_MAX_RAW_ITEMS;
+    if (hasOwn(args, "maxRawItems")) {
+      if (
+        typeof args.maxRawItems !== "number" ||
+        !Number.isSafeInteger(args.maxRawItems) ||
+        args.maxRawItems < 1 ||
+        args.maxRawItems > 20
+      ) {
+        return invalid("maxRawItems must be an integer in 1..20");
+      }
+      maxRawItems = args.maxRawItems;
+    }
+    return { ok: true, call: { name, args: { maxRawItems } } };
+  }
+
+  if (name === "ls_consolidate_submit") {
+    const bad = unknownKeyOf(args, CONSOLIDATE_SUBMIT_KEYS);
+    if (bad !== null) return invalid(`unknown argument ${bad}`);
+    if (!validStr(args.packageId, 128) || hasForbiddenProposalText(args.packageId, false)) {
+      return invalid("packageId must be 1..128 chars");
+    }
+    if (!Array.isArray(args.rawIds) || args.rawIds.length < 1 || args.rawIds.length > 20) {
+      return invalid("rawIds must be an array of 1..20 items");
+    }
+    const seenRawIds = new Set<string>();
+    const rawIds: string[] = [];
+    for (const item of args.rawIds) {
+      if (!validStr(item, 128) || hasForbiddenProposalText(item, false) || seenRawIds.has(item)) {
+        return invalid("rawIds must contain unique valid rawId strings");
+      }
+      seenRawIds.add(item);
+      rawIds.push(item);
+    }
+    if (!Array.isArray(args.results) || args.results.length < 1 || args.results.length > 10) {
+      return invalid("results must be an array of 1..10 items");
+    }
+    return {
+      ok: true,
+      call: {
+        name,
+        args: {
+          packageId: args.packageId,
+          rawIds,
+          results: [...args.results],
+        },
+      },
+    };
   }
 
   if (name === "ls_status") {
@@ -327,24 +573,9 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
   return { ok: true, call: { name: "ls_propose", args: out } };
 }
 
-export const NO_AUTHORIZED_NOTEBOOK_HINT =
-  "Workspace has no authorized notebook yet. Ask the workspace owner to run this in their own interactive terminal: learning-scientist remember --workspace <path> --principal <principal> --key <key> --summary <text> --apply";
-
 export function toolErrorResult(status: string): McpToolCallResult {
   const structuredContent = { status };
   return { content: [{ type: "text", text: JSON.stringify(structuredContent) }], structuredContent, isError: true };
-}
-
-function recallResult(status: string, deliveryId: string | null, context: string): McpToolCallResult {
-  const contextBytes = deliveryId !== null ? Buffer.byteLength(context, "utf8") : 0;
-  const hint = deliveryId === null && status === "no_authorized_notebook" ? NO_AUTHORIZED_NOTEBOOK_HINT : undefined;
-  const structuredContent: Record<string, unknown> =
-    deliveryId !== null
-      ? { status, deliveryId, contextBytes, context }
-      : hint !== undefined
-        ? { status, deliveryId, contextBytes, hint }
-        : { status, deliveryId, contextBytes };
-  return { content: [{ type: "text", text: deliveryId !== null ? context : "" }], structuredContent, isError: false };
 }
 
 function jsonToolResult(structuredContent: Record<string, unknown>): McpToolCallResult {
@@ -367,31 +598,6 @@ function runCheckToolResult(
   return jsonToolResult({ status, checkId, receiptId, exitCode, outputExcerpt, truncated, durationMs });
 }
 
-function checkReadOnlyGate(binding: LearningMcpWorkspaceBinding, nowMs: number): string | null {
-  const opened = openAuthorizedWorkspaceKernelReadOnly(binding.path, { nowMs });
-  if (opened.status === "blank") return "no_authorized_notebook";
-  if (opened.status === "unavailable") return `unavailable:${opened.reason}`;
-  if (opened.status === "revoked") {
-    return opened.grantPrincipal !== binding.authenticatedPrincipal ? "principal_mismatch" : "grant_revoked";
-  }
-  const handle = opened.handle;
-  try {
-    const grantRec = handle.repo.getGrant(handle.grant.grantId);
-    if (!grantRec) return "no_authorized_notebook";
-    if (grantRec.principal !== binding.authenticatedPrincipal) return "principal_mismatch";
-    if (
-      grantRec.state !== "active" ||
-      grantRec.generation !== handle.grant.generation ||
-      !handle.repo.isSourceGrantActive(grantRec.grantId, grantRec.generation, nowMs, { projectNamespace: handle.projectNamespace })
-    ) {
-      return "grant_revoked";
-    }
-    return null;
-  } finally {
-    handle.close();
-  }
-}
-
 export function executeValidatedToolCall(call: ValidatedToolCall, ctx: McpToolExecutionContext): McpToolCallResult {
   try {
     const root = ctx.config.storageRoot !== undefined ? ctx.config.storageRoot : defaultLearningStorageRoot(ctx.env);
@@ -402,7 +608,11 @@ export function executeValidatedToolCall(call: ValidatedToolCall, ctx: McpToolEx
         if (!matched) {
           return runCheckToolResult("unknown_check", call.args.checkId, null, null, "", false, null);
         }
-        const gate = checkReadOnlyGate(ctx.binding, nowMs);
+        const gate = readOnlyGate({
+          workspace: ctx.binding.path,
+          principal: ctx.binding.authenticatedPrincipal,
+          nowMs,
+        });
         if (gate !== null) {
           const status = gate.startsWith("unavailable:") ? "workspace_unavailable" : gate;
           return runCheckToolResult(status, matched.id, null, null, "", false, null);
@@ -435,35 +645,95 @@ export function executeValidatedToolCall(call: ValidatedToolCall, ctx: McpToolEx
           res.durationMs,
         );
       }
-      const gate = checkReadOnlyGate(ctx.binding, nowMs);
-      if (gate !== null) {
-        return call.name === "ls_recall" ? recallResult(gate, null, "") : jsonToolResult({ status: gate });
-      }
-      if (call.name === "ls_recall") {
-        const query = call.args.query;
-        const budget = clampContextBudget(ctx.binding.contextBudgetBytes);
-        const hasPrompt = query.trim().length > 0;
-        const compileBudget = budget + (hasPrompt ? Buffer.byteLength(query, "utf8") + 1 : 0);
-        const hex = randomBytes(16).toString("hex");
-        const deliveryId = `dlv-mcp-${hex}`;
-        const ht = runKernelBackedHostTurn({
+      if (call.name === "ls_tags") {
+        const res = listWorkspaceTagCatalogue({
           workspace: ctx.binding.path,
-          latest: query,
-          tags: recallTagsForPrompt(query),
-          turnId: `mcp:${hex}`,
-          deliveryId,
-          budgetBytes: compileBudget,
           principal: ctx.binding.authenticatedPrincipal,
           nowMs,
         });
-        if (ht.status === "capacity_exceeded" || ht.status === "mandatory_overflow") return recallResult("context_too_large", null, "");
-        if (ht.status !== "ready") return recallResult(`${ht.status}:${ht.reason ?? "unknown"}`, null, "");
-        const rawSent = ht.sent ?? [];
-        const body = hasPrompt && rawSent.length > 0 && rawSent[rawSent.length - 1] === query ? rawSent.slice(0, -1) : [...rawSent];
-        const context = body.join("\n").split("\n").filter((l) => l.trim().length > 0).join("\n");
-        if (context.length === 0) return recallResult("no_context", null, "");
-        if (Buffer.byteLength(context, "utf8") > budget) return recallResult("context_budget_exceeded", null, "");
-        return recallResult("injected", deliveryId, context);
+        if (res.status === "blank") return jsonToolResult({ status: "no_authorized_notebook" });
+        if (res.status === "principal_mismatch") return jsonToolResult({ status: "principal_mismatch" });
+        if (res.status === "revoked") return jsonToolResult({ status: "grant_revoked" });
+        if (res.status !== "ok") {
+          return jsonToolResult({ status: `unavailable:${res.reason ?? "storage_unavailable"}` });
+        }
+        const total = res.tagCatalogue.length;
+        const offset = call.args.offset;
+        const page = res.tagCatalogue.slice(offset, offset + TAG_CATALOGUE_PAGE_SIZE);
+        const truncated = offset + page.length < total;
+        return jsonToolResult({
+          status: "ok",
+          total,
+          offset,
+          tags: page,
+          truncated,
+        });
+      }
+      if (call.name === "ls_raw_add") {
+        const res = addRawItemForWorkspace({
+          workspace: ctx.binding.path,
+          principal: ctx.binding.authenticatedPrincipal,
+          kind: call.args.kind,
+          text: call.args.text,
+          tags: call.args.tags,
+          pointer: call.args.pointer,
+          thresholds: ctx.binding.consolidation ?? DEFAULT_CONSOLIDATION_THRESHOLDS,
+          rawRetentionDays: ctx.binding.consolidation?.rawRetentionDays,
+          nowMs,
+        });
+        return jsonToolResult({ ...res });
+      }
+      if (call.name === "ls_consolidate") {
+        const res = prepareConsolidationForWorkspace({
+          workspace: ctx.binding.path,
+          principal: ctx.binding.authenticatedPrincipal,
+          maxRawItems: call.args.maxRawItems,
+          thresholds: ctx.binding.consolidation ?? DEFAULT_CONSOLIDATION_THRESHOLDS,
+          rawRetentionDays: ctx.binding.consolidation?.rawRetentionDays,
+          nowMs,
+        });
+        return jsonToolResult({ ...res });
+      }
+      if (call.name === "ls_consolidate_submit") {
+        const res = submitConsolidationForWorkspace({
+          workspace: ctx.binding.path,
+          principal: ctx.binding.authenticatedPrincipal,
+          packageId: call.args.packageId,
+          rawIds: call.args.rawIds,
+          results: call.args.results,
+          thresholds: ctx.binding.consolidation ?? DEFAULT_CONSOLIDATION_THRESHOLDS,
+          autoWrite: ctx.binding.autoWrite,
+          nowMs,
+        });
+        return jsonToolResult({ ...res });
+      }
+      if (call.name === "ls_recall") {
+        const recalled = runRecallPipeline({
+          workspace: ctx.binding.path,
+          principal: ctx.binding.authenticatedPrincipal,
+          query: call.args.query,
+          ...(call.args.tags !== undefined ? { tags: call.args.tags } : {}),
+          ...(call.args.expand !== undefined ? { expand: call.args.expand } : {}),
+          ...(ctx.binding.contextBudgetBytes !== undefined
+            ? { budgetBytes: ctx.binding.contextBudgetBytes }
+            : {}),
+          consolidationThresholds: ctx.binding.consolidation ?? DEFAULT_CONSOLIDATION_THRESHOLDS,
+          deliveryPrefix: "mcp",
+          nowMs,
+        });
+        return {
+          content: recalled.content,
+          structuredContent: recalled.structuredContent,
+          isError: false,
+        };
+      }
+      const gate = readOnlyGate({
+        workspace: ctx.binding.path,
+        principal: ctx.binding.authenticatedPrincipal,
+        nowMs,
+      });
+      if (gate !== null) {
+        return jsonToolResult({ status: gate });
       }
       if (call.name === "ls_status") {
         const out: Record<string, unknown> = { status: "ok", checkpoint: readCheckpoint({ workspace: ctx.binding.path, nowMs }) };
@@ -483,6 +753,17 @@ export function executeValidatedToolCall(call: ValidatedToolCall, ctx: McpToolEx
           ...inspectEntryWithTrust({ workspace: ctx.binding.path, revisionId: call.args.revisionId, principal: ctx.binding.authenticatedPrincipal, nowMs }),
         });
       }
+      let hints: readonly SimilarTagHint[] = [];
+      if (call.args.tags && call.args.tags.length > 0) {
+        const listed = listWorkspaceTagCatalogue({
+          workspace: ctx.binding.path,
+          principal: ctx.binding.authenticatedPrincipal,
+          nowMs,
+        });
+        if (listed.status === "ok") {
+          hints = similarTagHints(call.args.tags, listed.tagCatalogue);
+        }
+      }
       const p = proposeEntry({ workspace: ctx.binding.path, eventId: `mcp-prop-${randomBytes(12).toString("hex")}`, ...call.args });
       return jsonToolResult({
         status: p.accepted ? "proposed" : "rejected",
@@ -492,6 +773,7 @@ export function executeValidatedToolCall(call: ValidatedToolCall, ctx: McpToolEx
         validity: p.validity,
         proofTier: p.proofTier,
         reason: p.reason,
+        ...(p.accepted && hints.length > 0 ? { similarTags: hints } : {}),
       });
     });
   } catch {
