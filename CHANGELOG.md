@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 - 2026-12-18
+
+### Changed
+
+- Codex hook: newer 0.x releases of the Codex CLI are supported (`>= 0.174.0-alpha.17` and `< 1.0.0`), for both note injection and execution receipts. 0.3.0 did nothing on anything newer than 0.174.x. Claude Code (2.x) and AGY already accepted newer minor versions.
+- Release workflow: the release notes of the tag are now attached (a tag without them fails instead of publishing generated text); actions moved to Node 24.
+
 ## 0.3.0 - 2026-12-18
 
 ### Changed

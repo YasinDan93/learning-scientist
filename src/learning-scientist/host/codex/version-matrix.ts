@@ -1,12 +1,13 @@
-// r11 O1.8 Codex CLI version matrix (Spec §5 N-5).
-// Compatible range check (>= 0.174.0-alpha.17 and < 0.175.0); zero regex literals (I-3).
+// r11 0.3.1 Codex CLI version matrix (Spec: r11-031-spec.md).
+// Compatible range check (>= 0.174.0-alpha.17 and < 1.0.0); zero regex literals (I-3).
 
 import type { HostVersionAssessmentV1 } from "../../../adapter-contract/contracts.ts";
 
-export const CODEX_VERSION_MATRIX_REVISION = "codex-cli-matrix-2026-12-10-v2";
+export const CODEX_VERSION_MATRIX_REVISION = "codex-cli-matrix-2026-12-18-v3";
 
 export const SUPPORTED_CODEX_CLI_VERSIONS: readonly string[] = Object.freeze([
   "0.174.0-alpha.17",
+  "0.179.0-alpha.5.1",
 ]);
 
 function parseStrictUint(part: string): number | null {
@@ -29,18 +30,6 @@ function parseStrictUint(part: string): number | null {
 function isSupportedCodexVersion(version: string): boolean {
   const dashIndex = version.indexOf("-");
   const core = dashIndex === -1 ? version : version.slice(0, dashIndex);
-  let alpha: number | null = null;
-  if (dashIndex !== -1) {
-    const suffix = version.slice(dashIndex + 1);
-    const prefix = "alpha.";
-    if (!suffix.startsWith(prefix)) {
-      return false;
-    }
-    alpha = parseStrictUint(suffix.slice(prefix.length));
-    if (alpha === null) {
-      return false;
-    }
-  }
   const parts = core.split(".");
   if (parts.length !== 3) {
     return false;
@@ -51,13 +40,37 @@ function isSupportedCodexVersion(version: string): boolean {
   if (major === null || minor === null || patch === null) {
     return false;
   }
-  if (major !== 0 || minor !== 174) {
+  if (major !== 0 || minor < 174) {
     return false;
   }
-  if (patch > 0) {
+  if (dashIndex === -1) {
     return true;
   }
-  return alpha === null || alpha >= 17;
+  const suffix = version.slice(dashIndex + 1);
+  const prefix = "alpha.";
+  if (!suffix.startsWith(prefix)) {
+    return false;
+  }
+  const alphaParts = suffix.slice(prefix.length).split(".");
+  if (minor === 174) {
+    if (alphaParts.length !== 1) {
+      return false;
+    }
+    const alpha = parseStrictUint(alphaParts[0]!);
+    if (alpha === null) {
+      return false;
+    }
+    return patch > 0 || alpha >= 17;
+  }
+  if (alphaParts.length !== 1 && alphaParts.length !== 2) {
+    return false;
+  }
+  for (let i = 0; i < alphaParts.length; i += 1) {
+    if (parseStrictUint(alphaParts[i]!) === null) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function assessCodexVersion(version: unknown): HostVersionAssessmentV1 {

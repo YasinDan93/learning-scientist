@@ -39,7 +39,7 @@
 | 宿主 | 矩阵修订号 | 兼容区间 | 已实测版本 |
 |---|---|---|---|
 | Claude Code | `claude-code-matrix-2026-12-10-v2` | `>= 2.1.340` 且 `< 3.0.0` | `2.1.340` |
-| Codex CLI | `codex-cli-matrix-2026-12-10-v2` | `>= 0.174.0-alpha.17` 且 `< 0.175.0`（后缀仅接受 `-alpha.N`） | `0.174.0-alpha.17` |
+| Codex CLI | `codex-cli-matrix-2026-12-18-v3` | `>= 0.174.0-alpha.17` 且 `< 1.0.0`（正式版或 `-alpha` 版） | `0.174.0-alpha.17`、`0.179.0-alpha.5.1` |
 | Antigravity（AGY） | `agy-matrix-2026-12-10-v2` | `>= 1.4.10` 且 `< 2.0.0`，或 `>= 2.39.0` 且 `< 3.0.0` | `1.4.10`、`2.39.0` |
 
 可随时查看当前内置版本矩阵：
@@ -253,7 +253,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `state/`：AGY 会话游标与指纹状态
   - `workspaces/`：外置 SQLite 笔记本与附属状态文件（`~/.learning-scientist/workspaces/`）
 
-## 已知限制（v0.3.0）
+## 已知限制（v0.3.1）
 
 - **并发写入时的短暂锁等待报错**：另一个进程持有笔记本写锁超过约 1.6 秒时，并发调用可能返回 `storage_unavailable` 或 `busy_exhausted`；笔记本没有问题，重试即可。
 

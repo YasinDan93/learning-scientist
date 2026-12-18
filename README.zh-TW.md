@@ -39,7 +39,7 @@
 | 宿主 | 矩陣修訂號 | 相容區間 | 已實測版本 |
 |---|---|---|---|
 | Claude Code | `claude-code-matrix-2026-12-10-v2` | `>= 2.1.340` 且 `< 3.0.0` | `2.1.340` |
-| Codex CLI | `codex-cli-matrix-2026-12-10-v2` | `>= 0.174.0-alpha.17` 且 `< 0.175.0`（後綴僅接受 `-alpha.N`） | `0.174.0-alpha.17` |
+| Codex CLI | `codex-cli-matrix-2026-12-18-v3` | `>= 0.174.0-alpha.17` 且 `< 1.0.0`（正式版或 `-alpha` 版） | `0.174.0-alpha.17`、`0.179.0-alpha.5.1` |
 | Antigravity（AGY） | `agy-matrix-2026-12-10-v2` | `>= 1.4.10` 且 `< 2.0.0`，或 `>= 2.39.0` 且 `< 3.0.0` | `1.4.10`、`2.39.0` |
 
 可隨時檢視內建版本矩陣：
@@ -253,7 +253,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `state/`：AGY 會話游標與指紋狀態
   - `workspaces/`：外置 SQLite 筆記本與附屬狀態檔案（`~/.learning-scientist/workspaces/`）
 
-## 已知限制（v0.3.0）
+## 已知限制（v0.3.1）
 
 - **並行寫入時的短暫鎖等待報錯**：另一個程序持有筆記本寫鎖超過約 1.6 秒時，並行呼叫可能回報 `storage_unavailable` 或 `busy_exhausted`；筆記本沒有問題，重試即可。
 

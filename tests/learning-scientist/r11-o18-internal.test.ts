@@ -286,13 +286,13 @@ describe("r11 O1.8 internal tests", () => {
     ]).toEqual([
       "claude-code-matrix-2026-12-10-v2",
       "agy-matrix-2026-12-10-v2",
-      "codex-cli-matrix-2026-12-10-v2",
+      "codex-cli-matrix-2026-12-18-v3",
     ]);
     expect([
       [...SUPPORTED_CLAUDE_CODE_VERSIONS],
       [...SUPPORTED_AGY_VERSIONS],
       [...SUPPORTED_CODEX_CLI_VERSIONS],
-    ]).toEqual([["2.1.340"], ["1.4.10", "2.39.0"], ["0.174.0-alpha.17"]]);
+    ]).toEqual([["2.1.340"], ["1.4.10", "2.39.0"], ["0.174.0-alpha.17", "0.179.0-alpha.5.1"]]);
 
     const ccYes = ["2.1.340", "2.1.341", "2.2.0", "2.999.0", "2.100.99999"];
     const ccNo = [
@@ -354,8 +354,6 @@ describe("r11 O1.8 internal tests", () => {
       "0.174.0-beta.17",
       "0.174.0-",
       "0.173.99",
-      "0.175.0-alpha.0",
-      "0.175.0",
       "00.174.0",
       "0.0174.0",
       "0.174.00",

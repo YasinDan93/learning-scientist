@@ -16,7 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Require release notes for this tag
+        run: test -f "release-notes/${GITHUB_REF_NAME}.md"
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -24,7 +27,7 @@ jobs:
           bun-version: 1.3.14
 
       - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
 
@@ -72,7 +75,7 @@ jobs:
             smoke: windows-x64.exe
     steps:
       - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -80,7 +83,7 @@ jobs:
           bun-version: 1.3.14
 
       - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
 
@@ -110,7 +113,7 @@ jobs:
           test "$FIRST_LINE" = "learning-scientist ${VERSION}"
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-${{ matrix.artifact }}
           path: ${{ runner.temp }}/ls-release-${{ matrix.artifact }}/*
@@ -123,8 +126,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out repository (for release notes)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
       - name: Download all artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: ${{ runner.temp }}/release-assets
           merge-multiple: true
@@ -150,14 +156,10 @@ jobs:
           if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
             PRERELEASE_FLAG+=(--prerelease)
           fi
-          # Use release-notes/<tag>.md from the tagged commit when it exists;
-          # otherwise fall back to GitHub's generated notes.
+          # The tagged commit must carry its release notes.
           NOTES_FILE="${GITHUB_WORKSPACE}/release-notes/${GITHUB_REF_NAME}.md"
-          if [ -f "$NOTES_FILE" ]; then
-            NOTES_FLAG=(--notes-file "$NOTES_FILE")
-          else
-            NOTES_FLAG=(--generate-notes)
-          fi
+          test -f "$NOTES_FILE" || { echo "missing $NOTES_FILE" >&2; exit 1; }
+          NOTES_FLAG=(--notes-file "$NOTES_FILE")
           IS_DRAFT="$(gh release view "${GITHUB_REF_NAME}" --json isDraft -q .isDraft 2>/dev/null || echo "absent")"
           if [ "$IS_DRAFT" = "true" ]; then
             gh release upload "${GITHUB_REF_NAME}" learning-scientist-* SHA256SUMS --clobber

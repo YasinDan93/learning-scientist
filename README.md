@@ -39,7 +39,7 @@ Hooks check the host version **you declared at install time** (`--host-version`)
 | Host | Matrix Revision | Compatible Range | Verified Versions |
 |---|---|---|---|
 | Claude Code | `claude-code-matrix-2026-12-10-v2` | `>= 2.1.340` and `< 3.0.0` | `2.1.340` |
-| Codex CLI | `codex-cli-matrix-2026-12-10-v2` | `>= 0.174.0-alpha.17` and `< 0.175.0` (`-alpha.N` suffix only) | `0.174.0-alpha.17` |
+| Codex CLI | `codex-cli-matrix-2026-12-18-v3` | `>= 0.174.0-alpha.17` and `< 1.0.0` (stable or `-alpha` builds) | `0.174.0-alpha.17`, `0.179.0-alpha.5.1` |
 | Antigravity (AGY) | `agy-matrix-2026-12-10-v2` | `>= 1.4.10` and `< 2.0.0`, or `>= 2.39.0` and `< 3.0.0` | `1.4.10`, `2.39.0` |
 
 Check the compiled matrix at any time:
@@ -251,7 +251,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `state/`: per-conversation AGY cursor and fingerprint files
   - `workspaces/`: external SQLite notebooks and sidecars (`~/.learning-scientist/workspaces/`)
 
-## Known Limitations (v0.3.0)
+## Known Limitations (v0.3.1)
 
 - **Transient lock-wait errors under concurrent writes**: if another process holds the notebook write lock for more than about 1.6 seconds, a concurrent call may return `storage_unavailable` or `busy_exhausted`; the notebook is intact and retrying the call succeeds.
 
