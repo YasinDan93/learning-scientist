@@ -474,7 +474,8 @@ describe("r11 P1/P2 internal unit & boundary verification", () => {
     }
   });
 
-  test("5. All 3 hosts config validation, Codex/Claude/AGY consistency, malicious note neutralization, MCP/CLI invariance, and install defaults", () => {
+  // Hook installs are unsupported on Windows (hooks_unsupported_on_windows).
+  test.skipIf(process.platform === "win32")("5. All 3 hosts config validation, Codex/Claude/AGY consistency, malicious note neutralization, MCP/CLI invariance, and install defaults", () => {
     const root = makeTempDir("p1-hosts-");
     const home = join(root, "home");
     const ws = join(root, "ws");

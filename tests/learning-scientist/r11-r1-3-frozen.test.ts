@@ -208,8 +208,8 @@ describe("R1.3-2 one tree", () => {
 
 describe("R1.3-3 rules text", () => {
   test("11. the rules template matches the spec file and keeps rules + hook within 6 KB", () => {
-    const rules = readFileSync([join(REPO, "docs/learning-scientist/oss/templates/mcp/rules.md"), join(REPO, "templates/mcp/rules.md")].find(existsSync)!, "utf8");
-    if (existsSync(TEXT)) expect(rules).toBe(readFileSync(join(TEXT, "rules.md"), "utf8"));
+    const rules = readFileSync([join(REPO, "docs/learning-scientist/oss/templates/mcp/rules.md"), join(REPO, "templates/mcp/rules.md")].find(existsSync)!, "utf8").replaceAll("\r\n", "\n");
+    if (existsSync(TEXT)) expect(rules).toBe(readFileSync(join(TEXT, "rules.md"), "utf8").replaceAll("\r\n", "\n"));
     expect(bytes(rules)).toBeLessThanOrEqual(6144 - 4096);
   });
 });

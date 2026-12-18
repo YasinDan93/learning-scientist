@@ -177,7 +177,7 @@ fd24d5fc30fab1daf7422dc1af650db70fd2f6001c2d66e89f80636d834eca22  tests/learning
 a055f5513e11b467d07d7eda3271b32ffbffd9338222a3fc1fa80a60dc865518  tests/learning-scientist/r11-o18-mcp-race.case.ts
 4d88355c49f65cf50741bf7d5ebce2f89a86af4baab0b8e521d3c5b130b28dd1  tests/learning-scientist/r11-o18-sqlite.case.ts
 da325a576f916397c8f6dd2a84416c68de9ffd9c727d87ddbc4cb546c6461c2e  tests/learning-scientist/r11-o19-internal.test.ts
-65f8abb38be57e57cfe39b34f8c494872a547ca8e531dc833e017927a88fd54e  tests/learning-scientist/r11-p1-internal.test.ts
+c51504f0097c63cdc643b40b1c4be0426d1f33ed9fef7b9fe4e54284b910f2b4  tests/learning-scientist/r11-p1-internal.test.ts
 433dc858dc55e61e0bc0e7f002dc6ecdf290a8b4b788108e2082b6ae562b8b27  tests/learning-scientist/r11-phase1-static-guards.test.ts
 aca531422150f8719775289a219293dfafd3dbaec44d77d86b9aed926036b9f2  tests/learning-scientist/r11-phase1b-acceptance.test.ts
 19f4c8d5ec36c4c2103298f2b35d590a54cd2a7125a80ae7a76caeb99a13de82  tests/learning-scientist/r11-phase1c-internal.test.ts
@@ -186,7 +186,7 @@ aca531422150f8719775289a219293dfafd3dbaec44d77d86b9aed926036b9f2  tests/learning
 209cd6963d82c14bf2a97be48707b4bb70fe5fbe3b59f85142497b3b2685a578  tests/learning-scientist/r11-r1-1-frozen.test.ts
 2b81479b2b447ef3e0381b98fbc03d31192c5119343155b1b032348c1319586c  tests/learning-scientist/r11-r1-2-frozen.test.ts
 8ba052652d82d95f8a7fe24a9af40da8cb292e79651dc70bf4dcc87cbdc4a586  tests/learning-scientist/r11-r1-3-1-frozen.test.ts
-32b033c5d8534c1dc7d42239e0c021b0c1826e1219a4b146cdba20ba5711d7f0  tests/learning-scientist/r11-r1-3-frozen.test.ts
+0d6c86bdf016f0c84a1224ce3ed054117fd9ff9e346c6cc5b3442f36f1779d0e  tests/learning-scientist/r11-r1-3-frozen.test.ts
 271f89d8a81d966b157abb7f7c6cfbd96f4fcc84f0b01eaee6ae03217b44f0e1  tests/learning-scientist/r11-r1-frozen.test.ts
 3b475f63fe94ba8305e20dc644fa816264464a2e3b242ffa5b649069d0383cb6  tests/learning-scientist/r11-smoke-s0-internal.test.ts
 5acad484baf561c66d9f5add5dd0fd581b03cfd86c101a558723da6de4103c20  tests/learning-scientist/r11-v013-fixes.test.ts
