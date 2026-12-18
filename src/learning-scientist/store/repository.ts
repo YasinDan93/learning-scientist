@@ -546,6 +546,9 @@ export interface ScientistRepository {
   listLinksBySourceRevisions(revisionIds: readonly string[]): ReadonlyMap<string, readonly NoteLinkRecord[]>;
   listSupersedingRevisions(projectNamespace: string, targetRevisionId: string): readonly NoteRevisionRecord[];
   getRevisionSummaries(revisionIds: readonly string[]): ReadonlyMap<string, string>;
+  getRevisionConditions?(revisionIds: readonly string[]): ReadonlyMap<string, string>;
+  /** Read-only single-column lookup of `superseded_target_revision_id` without reading revision bodies (R1.3-2 / N01). */
+  getSupersededTargetRevisionIds?(revisionIds: readonly string[]): ReadonlyMap<string, string>;
   getConsolidationRun(projectNamespace: string, runId: string): ConsolidationRunRecord | null;
   listConsolidationRuns(
     projectNamespace: string,

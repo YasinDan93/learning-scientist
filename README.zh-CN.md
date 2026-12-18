@@ -22,7 +22,7 @@
 ### 谁做什么
 
 - **必须由用户在自己的交互式终端完成**：授权工作区并写入已确认规则（`learning-scientist remember --apply`）、确认或驳回开放提议（`learning-scientist proposals confirm|reject --apply`）、复核/确认/驳回/矫正/撤销整理运行（`learning-scientist review confirm|reject|correct|undo --apply`），以及撤销授权（`learning-scientist revoke --apply`）。
-- **模型可以执行（经 MCP 工具或只读命令行）**：召回笔记与浏览标签（`ls_recall`、`ls_tags`、只读命令行 `learning-scientist recall`）、查看状态与信任等级（`ls_status`、`ls_inspect`）、提交未核实提议（`ls_propose`），以及走原始账本整理流水线（`ls_raw_add`、`ls_consolidate`、`ls_consolidate_submit`）。
+- **模型可以执行（经 MCP 工具或只读命令行）**：召回笔记与浏览标签（`ls_recall`、`ls_tags`、只读命令行 `learning-scientist recall`）、仅在续做跨会话任务时查看状态（`ls_status`）、仅对未确认或有争议的笔记或被要求核查时查看信任等级（`ls_inspect`）、提交未核实提议（`ls_propose`），以及走原始账本整理流水线（`ls_raw_add`、`ls_consolidate`、`ls_consolidate_submit`）。
 
 ## 隐私与信任边界
 
@@ -117,7 +117,9 @@ learning-scientist install \
 
 - **标签表与 `tags`**：在预算允许时，每次 `ls_recall` 返回都会附带笔记本中所有可命中标签的标签表（超出时可用 `ls_tags` 翻页）。初次查询未命中时，模型可从标签表中挑选合适标签（支持跨语言）并带 `tags` 再次调用 `ls_recall`。
 - **展开详情（`expand`）**：给 `ls_recall` 传 `expand`（或在命令行 `learning-scientist recall` 传 `--expand <claimKey>`）可按 `claimKey` 读取该笔记的详情级正文并保留信任横幅（`expanded.status` 为 `delivered`、`limited` 或 `not_found`）。
-- **总字节预算（`contextBudgetBytes`）**：可在 `mcp.json` 与钩子配置中按工作区设置，钳制在 `[0, 65536]` 字节（硬顶 64 KB），缺省为 `16384` 字节（16 KB）。优先级为笔记 > 标签表（至多 8192 字节）> `Consolidation pending` 积压提示行；超出剩余预算的较低优先级块会被整体省略，不会挤掉笔记。
+- **默认只给便签摘要**：每条带 `date=`；用 `expandKeys`（最多 8 个 `claimKey`）一次读取多条全文。未设置 `contextBudgetBytes` 时，钩子对非必带笔记使用 4096 字节软上限。
+- **有关系的笔记**：经确认的合并或取代会隐藏旧笔记（仍可展开）；未确认的以 `variant_of=` 排在旁边；矛盾的标 `conflicts_with=`。会破坏头部行的键显示为 `rev:<revisionId>`，`expand` 可直接使用。
+- **总字节预算（`contextBudgetBytes`）**：可在 `mcp.json` 与钩子配置中按工作区设置，钳制在 `[0, 65536]` 字节（硬顶 64 KB），缺省为 `16384` 字节（16 KB）。优先级为笔记 > 标签表（至多 8192 字节）> `Consolidation pending` 积压提示行；超出剩余预算的较低优先级块会被整体省略，不会挤掉笔记。钩子宿主例外：未设置时，非必带笔记限制在 4096 字节软上限内。
 - **只读命令行 `recall`**（供无 MCP 工具的钩子宿主模型主动查询，固定 16384 字节预算，不弹确认、不被代理环境变量拦截）：
 
 ```sh
@@ -251,7 +253,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `state/`：AGY 会话游标与指纹状态
   - `workspaces/`：外置 SQLite 笔记本与附属状态文件（`~/.learning-scientist/workspaces/`）
 
-## 已知限制（v0.2.0）
+## 已知限制（v0.3.0）
 
 - **并发写入时的短暂锁等待报错**：另一个进程持有笔记本写锁超过约 1.6 秒时，并发调用可能返回 `storage_unavailable` 或 `busy_exhausted`；笔记本没有问题，重试即可。
 
@@ -259,7 +261,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 - **AGY 会话记录读取**：同一会话第二轮起（第一轮只记录起始位置），钩子都会从 AGY 数据目录读取该会话的记录以推进游标，即使工作区尚未授权或已撤销授权；未授权时读到的内容不保存、不注入。
 - **安装期间编辑宿主配置**：`install --apply` 与 `uninstall --apply` 写入期间持有独占锁文件 `~/.learning-scientist/config/install.lock`，两条这类命令不会同时写入；后来的一条报 `install_in_progress` 并给出锁文件路径。如果确认没有安装或卸载正在运行（例如进程异常退出后），删除该文件再重新运行。写入前还会重新读取宿主配置，内容变化则报 `host_config_changed`（重新运行即可）；任何一步失败时，`install` 会恢复它已替换的钩子配置和 `mcp.json`（以及安装记录），但内容已被改动的文件保持不动。锁对其他程序无效：其他程序在最后一次重新读取到替换文件之间的短暂窗口内对宿主配置所做的修改仍可能被覆盖；带时间戳的备份保存的是读取到的那个版本。
 - **Codex 钩子块**：`install` 管理 Codex `config.toml` 中 `# >>> learning-scientist` 与 `# <<< learning-scientist` 之间的行；在这段内添加的内容，重装时会被替换、卸载时会被删除。
-- **注入的笔记是纯文本**：笔记以纯文本形式交给模型，提议的措辞原样显示，并标注为提议；这种格式不是防范提示注入的安全边界，且注入文本中带有模型可以看到的内部元数据行；确认前请先仔细阅读提议内容。
+- **注入的笔记是纯文本**：笔记以纯文本形式交给模型，提议的措辞原样显示，并标注为提议；这种格式不是防范提示注入的安全边界，且每条笔记带有模型可以看到的头部行（状态、日期、修订号、claimKey）；确认前请先仔细阅读提议内容。
 - **预发布版的笔记本**：预发布版本写入的笔记本使用较旧的格式；v0.1 不改动它们：命令行、钩子和 MCP 工具都会拒绝（命令行报告 `notebook_schema_outdated`，`doctor` 显示 `schema_outdated`，钩子不注入内容），也不提供自动转换。预发布版用自定义 `--bin` 安装的，没有安装记录，因此换一个 `--bin` 重装（或卸载）后，旧的钩子条目会留在宿主配置里；请自行核对宿主配置并手动删除该条目。
 - **笔记本缺少 WAL 索引**：如果笔记本的 `notebook.sqlite-wal` 中有尚未合并的修改，而 `notebook.sqlite-shm` 缺失（例如只复制了部分文件），所有入口都会拒绝，不创建或修改笔记本及其附属文件：命令行报 `notebook_wal_index_missing`（`doctor` 显示 `wal_index_missing`），钩子与 MCP 工具报告 `notebook_wal_index_missing`，不注入内容（钩子仍会在审计日志中记下拒绝原因）。`-wal` 为空或不存在时照常读取，不产生任何文件。恢复方法：如果还有完整的笔记本文件（`notebook.sqlite`、`-wal` 与 `-shm`），整组复制回来；否则在没有宿主会话运行时，于笔记本目录执行一次 `sqlite3 notebook.sqlite "PRAGMA wal_checkpoint(TRUNCATE);"`，再运行 `learning-scientist doctor`。
 - **v0.1 中撤销不可恢复**：当前没有重新授权命令。如需在撤销后重新开始，需手动删除该工作区的笔记本目录（`~/.learning-scientist/workspaces/<命名空间>/` 或 `<workspace>/.learning-scientist`），再重新运行 `learning-scientist remember --apply`。

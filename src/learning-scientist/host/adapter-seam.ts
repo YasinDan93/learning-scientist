@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   CompileResult,
+  ExplicitReadRequest,
   IngestResult,
   InspectResult,
   ObserveWorkspaceResult,
@@ -49,7 +50,10 @@ export interface HostCompileTurnPayload {
   readonly tags: readonly string[];
   readonly claimKeys?: readonly string[];
   readonly budgetBytes: number;
-  readonly read?: { readonly claimKey: string; readonly scope?: DurableScope; readonly level: RecallLevel };
+  readonly read?: ExplicitReadRequest;
+  readonly reads?: readonly ExplicitReadRequest[];
+  readonly softOptionalBudgetBytes?: number;
+  readonly softTagTableMaxBytes?: number;
   readonly includeTagCatalogue?: boolean;
   /** Untrusted payload fields checked for spoofing / privilege escalation attempts (H06). */
   readonly claimedPrincipal?: string;
@@ -220,6 +224,13 @@ export class SimulatedHostAdapter {
       claimKeys: payload.claimKeys,
       budgetBytes: payload.budgetBytes,
       read: payload.read,
+      ...(payload.reads !== undefined ? { reads: payload.reads } : {}),
+      ...(payload.softOptionalBudgetBytes !== undefined
+        ? { softOptionalBudgetBytes: payload.softOptionalBudgetBytes }
+        : {}),
+      ...(payload.softTagTableMaxBytes !== undefined
+        ? { softTagTableMaxBytes: payload.softTagTableMaxBytes }
+        : {}),
       ...(payload.includeTagCatalogue === true ? { includeTagCatalogue: true } : {}),
       nowMs,
     });
@@ -236,6 +247,13 @@ export class SimulatedHostAdapter {
       tags: payload.tags,
       claimKeys: payload.claimKeys ?? [],
       read: payload.read ?? null,
+      ...(payload.reads !== undefined ? { reads: payload.reads } : {}),
+      ...(payload.softOptionalBudgetBytes !== undefined
+        ? { softOptionalBudgetBytes: payload.softOptionalBudgetBytes }
+        : {}),
+      ...(payload.softTagTableMaxBytes !== undefined
+        ? { softTagTableMaxBytes: payload.softTagTableMaxBytes }
+        : {}),
       turnId: payload.turnId ?? null,
       budgetBytes: payload.budgetBytes,
     });

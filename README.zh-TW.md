@@ -22,7 +22,7 @@
 ### 誰做什麼
 
 - **必須由使用者在自己的互動式終端完成**：授權工作區並寫入已確認規則（`learning-scientist remember --apply`）、確認或駁回開放提議（`learning-scientist proposals confirm|reject --apply`）、複核/確認/駁回/矯正/撤銷整理執行（`learning-scientist review confirm|reject|correct|undo --apply`），以及撤銷授權（`learning-scientist revoke --apply`）。
-- **模型可以執行（經 MCP 工具或唯讀命令列）**：召回筆記與瀏覽標籤（`ls_recall`、`ls_tags`、唯讀命令列 `learning-scientist recall`）、檢視狀態與信任等級（`ls_status`、`ls_inspect`）、提交未核實提議（`ls_propose`），以及走原始帳本整理流水線（`ls_raw_add`、`ls_consolidate`、`ls_consolidate_submit`）。
+- **模型可以執行（經 MCP 工具或唯讀命令列）**：召回筆記與瀏覽標籤（`ls_recall`、`ls_tags`、唯讀命令列 `learning-scientist recall`）、僅於續做跨工作階段任務時檢視狀態（`ls_status`）、僅對未確認或有爭議的筆記或被要求核查時檢視信任等級（`ls_inspect`）、提交未核實提議（`ls_propose`），以及走原始帳本整理流水線（`ls_raw_add`、`ls_consolidate`、`ls_consolidate_submit`）。
 
 ## 隱私與信任邊界
 
@@ -117,7 +117,9 @@ learning-scientist install \
 
 - **標籤表與 `tags`**：在預算允許時，每次 `ls_recall` 回應皆會附帶筆記本中所有可命中標籤的標籤表（超出時可用 `ls_tags` 翻頁）。初次查詢未命中時，模型可從標籤表中挑選合適標籤（支援跨語言）並帶 `tags` 再次呼叫 `ls_recall`。
 - **展開詳情（`expand`）**：傳入 `expand` 給 `ls_recall`（或在命令列 `learning-scientist recall` 傳入 `--expand <claimKey>`）可依 `claimKey` 讀取該筆記的詳情級正文並保留信任橫幅（`expanded.status` 為 `delivered`、`limited` 或 `not_found`）。
-- **總位元組預算（`contextBudgetBytes`）**：可在 `mcp.json` 與鉤子設定中依工作區設定，鉗制於 `[0, 65536]` 位元組（硬頂 64 KB），預設為 `16384` 位元組（16 KB）。優先序為筆記 > 標籤表（至多 8192 位元組）> `Consolidation pending` 積壓提示行；超出剩餘預算的較低優先區塊會整塊省略，不會擠掉筆記。
+- **預設只給便箋摘要**：每條帶 `date=`；用 `expandKeys`（最多 8 個 `claimKey`）一次讀取多條全文。未設定 `contextBudgetBytes` 時，鉤子對非必帶筆記使用 4096 位元組軟上限。
+- **有關係的筆記**：經確認的合併或取代會隱藏舊筆記（仍可展開）；未確認的以 `variant_of=` 排在旁邊；矛盾的標 `conflicts_with=`。會破壞標頭行的鍵顯示為 `rev:<revisionId>`，`expand` 可直接使用。
+- **總位元組預算（`contextBudgetBytes`）**：可在 `mcp.json` 與鉤子設定中依工作區設定，鉗制於 `[0, 65536]` 位元組（硬頂 64 KB），預設為 `16384` 位元組（16 KB）。優先序為筆記 > 標籤表（至多 8192 位元組）> `Consolidation pending` 積壓提示行；超出剩餘預算的較低優先區塊會整塊省略，不會擠掉筆記。鉤子宿主例外：未設定時，非必帶筆記限制在 4096 位元組軟上限內。
 - **唯讀命令列 `recall`**（供無 MCP 工具的鉤子宿主模型主動查詢，固定 16384 位元組預算，不彈確認、不被代理環境變數攔截）：
 
 ```sh
@@ -251,7 +253,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `state/`：AGY 會話游標與指紋狀態
   - `workspaces/`：外置 SQLite 筆記本與附屬狀態檔案（`~/.learning-scientist/workspaces/`）
 
-## 已知限制（v0.2.0）
+## 已知限制（v0.3.0）
 
 - **並行寫入時的短暫鎖等待報錯**：另一個程序持有筆記本寫鎖超過約 1.6 秒時，並行呼叫可能回報 `storage_unavailable` 或 `busy_exhausted`；筆記本沒有問題，重試即可。
 
@@ -259,7 +261,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 - **AGY 對話紀錄讀取**：同一對話第二輪起（第一輪僅記錄起始位置），鉤子都會從 AGY 資料目錄讀取該對話的紀錄以推進游標，即使工作區尚未授權或已撤銷授權；未授權時讀到的內容不會儲存，也不會注入。
 - **安裝期間編輯宿主設定**：`install --apply` 與 `uninstall --apply` 寫入期間持有獨占鎖檔 `~/.learning-scientist/config/install.lock`，兩條這類命令不會同時寫入；後來的一條回報 `install_in_progress` 並給出鎖檔路徑。若確認沒有安裝或解除安裝正在執行（例如程序異常結束後），刪除該檔案再重新執行。寫入前還會重新讀取宿主設定，若內容已變動則回報 `host_config_changed`（重新執行即可）；任何一步失敗時，`install` 會還原它已替換的鉤子設定與 `mcp.json`（以及安裝記錄），但內容已被改動的檔案保持不動。鎖對其他程式無效：其他程式在最後一次重新讀取到替換檔案之間的短暫空窗內對宿主設定所做的修改仍可能被覆蓋；附時間戳記的備份保存的是讀取到的那個版本。
 - **Codex 鉤子區塊**：`install` 管理 Codex `config.toml` 中 `# >>> learning-scientist` 與 `# <<< learning-scientist` 之間的行；在這段內新增的內容，重裝時會被取代、解除安裝時會被刪除。
-- **注入的筆記為純文字**：筆記以純文字形式交給模型，提議的措辭原樣顯示並標註為提議；這種格式不是防範提示注入的安全邊界，且注入文字中帶有模型可以看到的內部中繼資料行；確認前請先仔細閱讀提議內容。
+- **注入的筆記為純文字**：筆記以純文字形式交給模型，提議的措辭原樣顯示並標註為提議；這種格式不是防範提示注入的安全邊界，且每條筆記帶有模型可以看到的標頭行（狀態、日期、修訂號、claimKey）；確認前請先仔細閱讀提議內容。
 - **預發布版的筆記本**：預發布版本寫入的筆記本使用較舊的格式；v0.1 不改動它們：命令列、鉤子與 MCP 工具都會拒絕（命令列回報 `notebook_schema_outdated`，`doctor` 顯示 `schema_outdated`，鉤子不注入內容），也不提供自動轉換。預發布版以自訂 `--bin` 安裝的，沒有安裝記錄，因此換一個 `--bin` 重新安裝（或解除安裝）後，舊的鉤子條目會留在宿主設定中；請自行核對宿主設定並手動刪除該條目。
 - **筆記本缺少 WAL 索引**：如果筆記本的 `notebook.sqlite-wal` 中有尚未合併的修改，而 `notebook.sqlite-shm` 遺失（例如只複製了部分檔案），所有入口都會拒絕，不建立或修改筆記本及其附屬檔案：命令列回報 `notebook_wal_index_missing`（`doctor` 顯示 `wal_index_missing`），鉤子與 MCP 工具回報 `notebook_wal_index_missing`，不注入內容（鉤子仍會在稽核日誌中記下拒絕原因）。`-wal` 為空或不存在時照常讀取，不產生任何檔案。復原方式：若仍有完整的筆記本檔案（`notebook.sqlite`、`-wal` 與 `-shm`），整組複製回來；否則在沒有宿主工作階段執行時，於筆記本目錄執行一次 `sqlite3 notebook.sqlite "PRAGMA wal_checkpoint(TRUNCATE);"`，再執行 `learning-scientist doctor`。
 - **v0.1 中撤銷不可恢復**：目前尚無重新授權命令。若需於撤銷後重新開始，須手動刪除該工作區的筆記本目錄（`~/.learning-scientist/workspaces/<命名空間>/` 或 `<workspace>/.learning-scientist`），再重新執行 `learning-scientist remember --apply`。

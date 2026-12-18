@@ -12,6 +12,14 @@ import {
   TAG_CATALOGUE_MAX_BYTES,
   type TagCatalogueEntry,
 } from "../core/tag-catalogue.ts";
+import {
+  RETRIEVED_NOTES_LINE,
+  TEXT_PREFETCH_DEFAULTS,
+  withInjectionDefaultLevelScope,
+  withTextPrefetchScope,
+  type PrefetchNoteSource,
+  type TextPrefetchConfig,
+} from "../core/text-prefetch.ts";
 import { recallTagsForPrompt } from "../extraction/recall-tags.ts";
 import type { WorkspaceObservation } from "../store/types.ts";
 import { readSuggestedPressure, type SuggestedPressureSummary } from "./consolidation.ts";
@@ -19,6 +27,10 @@ import { runKernelBackedHostTurn } from "./reopen-and-host-turn.ts";
 import { openAuthorizedWorkspaceKernelReadOnly } from "./workspace-store.ts";
 
 export const PRESSURE_LINE_MAX_BYTES = 240;
+export const HOOK_SOFT_BUDGET_BYTES = 4096;
+export const HOOK_SOFT_TAG_TABLE_MAX_BYTES = 1536;
+export const RETRIEVED_NOTES_LINE_RESERVE_BYTES =
+  Buffer.byteLength(RETRIEVED_NOTES_LINE, "utf8") + 2;
 
 export const NO_AUTHORIZED_NOTEBOOK_HINT =
   "Workspace has no authorized notebook yet. Ask the workspace owner to run this in their own interactive terminal: learning-scientist remember --workspace <path> --principal <principal> --key <key> --summary <text> --apply";
@@ -48,7 +60,9 @@ export interface HookInjectionComposeInput {
   readonly notesContext: string;
   readonly tagCatalogue: readonly TagCatalogueEntry[] | undefined;
   readonly budgetBytes: number;
+  readonly tagTableMaxBytes?: number;
   readonly includeTagTable: boolean;
+  readonly includeRetrievedNotesLine?: boolean;
   readonly pressure?: SuggestedPressureSummary | null;
   readonly workspace?: string;
   readonly principal?: string;
@@ -80,10 +94,12 @@ export interface RecallPipelineInput {
   readonly query: string;
   readonly tags?: readonly string[];
   readonly expand?: string;
+  readonly expandKeys?: readonly string[];
   readonly budgetBytes?: number;
   readonly consolidationThresholds?: ConsolidationThresholds;
   readonly deliveryPrefix?: string;
   readonly workspaceObservation?: WorkspaceObservation;
+  readonly textPrefetch?: TextPrefetchConfig;
   readonly nowMs?: number;
 }
 
@@ -95,6 +111,63 @@ export interface RecallPipelineResult {
   readonly tagTableText: string;
   readonly structuredContent: Record<string, unknown>;
   readonly content: readonly [RecallTextContentItem, ...RecallTextContentItem[]];
+  readonly noteSources?: Readonly<Record<string, PrefetchNoteSource>>;
+}
+
+export interface HookTurnWithPrefetchResult {
+  readonly turn: ReturnType<typeof runKernelBackedHostTurn>;
+  readonly textPrefetchCount?: number;
+  readonly textPrefetchBytes?: number;
+  readonly noteSources?: Readonly<Record<string, PrefetchNoteSource>>;
+}
+
+export function runHookTurnWithTextSupplement(
+  turnInput: Parameters<typeof runKernelBackedHostTurn>[0],
+  textPrefetchEnabled: boolean,
+  prefetchConfig: TextPrefetchConfig = TEXT_PREFETCH_DEFAULTS,
+): HookTurnWithPrefetchResult {
+  if (!textPrefetchEnabled) {
+    return {
+      turn: withInjectionDefaultLevelScope("summary", () => runKernelBackedHostTurn(turnInput)),
+    };
+  }
+  const { result: turn, telemetry } = withInjectionDefaultLevelScope("summary", () =>
+    withTextPrefetchScope(prefetchConfig, () => runKernelBackedHostTurn(turnInput)),
+  );
+  if (turn.status !== "ready" || telemetry === null) {
+    return {
+      turn,
+      textPrefetchCount: 0,
+      textPrefetchBytes: 0,
+      noteSources: {},
+    };
+  }
+  const sent = turn.sent ?? [];
+  const textOnlyRevSet = new Set<string>(telemetry.textOnlyRevisionIds);
+  let survivingCount = 0;
+  let survivingBytes = 0;
+  if (textOnlyRevSet.size > 0 && sent.length > 0) {
+    for (let i = 0; i < sent.length; i += 1) {
+      const seg = sent[i]!;
+      let matchedTextOnly = false;
+      for (const revId of textOnlyRevSet) {
+        if (seg.includes(`rev=${revId}`)) {
+          matchedTextOnly = true;
+          break;
+        }
+      }
+      if (matchedTextOnly) {
+        survivingCount += 1;
+        survivingBytes += Buffer.byteLength(seg, "utf8");
+      }
+    }
+  }
+  return {
+    turn,
+    textPrefetchCount: survivingCount,
+    textPrefetchBytes: survivingBytes,
+    noteSources: telemetry.noteSources,
+  };
 }
 
 export function clampContextBudgetBytes(raw: unknown): number {
@@ -150,6 +223,7 @@ export function readOnlyGate(input: ReadOnlyGateInput): string | null {
 export function fitTagTable(
   entries: readonly TagCatalogueEntry[] | undefined,
   remainingBytes: number,
+  maxBytes: number = TAG_CATALOGUE_MAX_BYTES,
 ): FitTagTableResult {
   if (!entries || entries.length === 0) {
     return { text: "", included: false, shownEntries: [] };
@@ -157,7 +231,10 @@ export function fitTagTable(
   if (!Number.isFinite(remainingBytes)) {
     return { text: "", included: false, shownEntries: [] };
   }
-  const cap = Math.min(TAG_CATALOGUE_MAX_BYTES, Math.floor(remainingBytes));
+  const effectiveMax = Number.isFinite(maxBytes)
+    ? Math.min(TAG_CATALOGUE_MAX_BYTES, Math.max(0, Math.floor(maxBytes)))
+    : TAG_CATALOGUE_MAX_BYTES;
+  const cap = Math.min(effectiveMax, Math.floor(remainingBytes));
   if (cap <= 0) {
     return { text: "", included: false, shownEntries: [] };
   }
@@ -205,9 +282,24 @@ export function composeHookInjection(
 ): HookInjectionComposeResult {
   const safeNotesContext = neutralizeNoticeLines(input.notesContext);
   const hasNotes = safeNotesContext.length > 0;
+
+  let headerPrefix = "";
+  let headerBytes = 0;
+  if (hasNotes && input.includeRetrievedNotesLine === true) {
+    const lineBytes = Buffer.byteLength(RETRIEVED_NOTES_LINE, "utf8");
+    const noteBytes = Buffer.byteLength(safeNotesContext, "utf8");
+    if (lineBytes + 2 + noteBytes <= input.budgetBytes) {
+      headerPrefix = `${RETRIEVED_NOTES_LINE}\n\n`;
+      headerBytes = lineBytes + 2;
+    } else if (lineBytes + 1 + noteBytes <= input.budgetBytes) {
+      headerPrefix = `${RETRIEVED_NOTES_LINE}\n`;
+      headerBytes = lineBytes + 1;
+    }
+  }
+
   if (!input.includeTagTable) {
     if (hasNotes) {
-      return { text: safeNotesContext, reason: "injected", tagTableIncluded: false };
+      return { text: `${headerPrefix}${safeNotesContext}`, reason: "injected", tagTableIncluded: false };
     }
     return { text: "", reason: "no_context", tagTableIncluded: false };
   }
@@ -217,15 +309,19 @@ export function composeHookInjection(
   if (hasNotes) {
     const noteBytes = Buffer.byteLength(safeNotesContext, "utf8");
     const separatorBytes = 2; // "\n\n"
-    const fitted = fitTagTable(input.tagCatalogue, input.budgetBytes - noteBytes - separatorBytes);
+    const fitted = fitTagTable(
+      input.tagCatalogue,
+      input.budgetBytes - headerBytes - noteBytes - separatorBytes,
+      input.tagTableMaxBytes,
+    );
     if (fitted.included) {
-      baseText = `${fitted.text}\n\n${safeNotesContext}`;
+      baseText = `${headerPrefix}${fitted.text}\n\n${safeNotesContext}`;
       tagTableIncluded = true;
     } else {
-      baseText = safeNotesContext;
+      baseText = `${headerPrefix}${safeNotesContext}`;
     }
   } else {
-    const fitted = fitTagTable(input.tagCatalogue, input.budgetBytes);
+    const fitted = fitTagTable(input.tagCatalogue, input.budgetBytes, input.tagTableMaxBytes);
     if (fitted.included) {
       baseText = fitted.text;
       tagTableIncluded = true;
@@ -285,6 +381,8 @@ function buildRecallResult(
   expanded: ExpandedNoteResult | undefined,
   pressure?: SuggestedPressureSummary,
   pressureText = "",
+  noteSources?: Readonly<Record<string, PrefetchNoteSource>>,
+  expandedAll?: readonly ExpandedNoteResult[],
 ): RecallPipelineResult {
   const contextBytes = deliveryId !== null ? Buffer.byteLength(context, "utf8") : 0;
   const hint =
@@ -304,7 +402,9 @@ function buildRecallResult(
           context,
           ...(hasTagTable ? { tagTable: tagCatalogue } : {}),
           ...(expanded !== undefined ? { expanded } : {}),
+          ...(expandedAll !== undefined ? { expandedAll } : {}),
           ...(hasPressure ? { pressure } : {}),
+          ...(noteSources !== undefined ? { noteSources } : {}),
         }
       : hint !== undefined
         ? { status, deliveryId, contextBytes, hint }
@@ -314,7 +414,9 @@ function buildRecallResult(
             contextBytes,
             ...(hasTagTable ? { tagTable: tagCatalogue } : {}),
             ...(expanded !== undefined ? { expanded } : {}),
+            ...(expandedAll !== undefined ? { expandedAll } : {}),
             ...(hasPressure ? { pressure } : {}),
+            ...(noteSources !== undefined ? { noteSources } : {}),
           };
 
   const content: [RecallTextContentItem, ...RecallTextContentItem[]] = [
@@ -334,6 +436,7 @@ function buildRecallResult(
     tagTableText: hasTagTable ? tagTableText : "",
     structuredContent,
     content,
+    ...(noteSources !== undefined ? { noteSources } : {}),
   };
 }
 
@@ -370,21 +473,49 @@ export function runRecallPipeline(input: RecallPipelineInput): RecallPipelineRes
   for (const t of recallTagsForPrompt(query)) pushNormTag(t);
   for (const t of input.tags ?? []) pushNormTag(t);
 
-  const ht = runKernelBackedHostTurn({
-    workspace: input.workspace,
-    latest: query,
-    tags: mergedTags,
-    ...(input.expand !== undefined
-      ? { read: { claimKey: input.expand, level: "detail" as const } }
-      : {}),
-    turnId: `${prefix}:${hex}`,
-    deliveryId,
-    budgetBytes: compileBudget,
-    includeTagCatalogue: true,
-    principal: input.principal,
-    workspaceObservation: input.workspaceObservation,
-    nowMs,
-  });
+  const mergedExpandKeys: string[] = [];
+  const seenExpandKeys = new Set<string>();
+  const pushExpandKey = (rawKey: string): void => {
+    if (!seenExpandKeys.has(rawKey)) {
+      seenExpandKeys.add(rawKey);
+      mergedExpandKeys.push(rawKey);
+    }
+  };
+  if (input.expand !== undefined) pushExpandKey(input.expand);
+  if (input.expandKeys !== undefined) {
+    if (input.expandKeys.length > 8) {
+      return buildRecallResult("invalid_params", null, "", undefined, "", undefined);
+    }
+    for (const k of input.expandKeys) pushExpandKey(k);
+  }
+  if (mergedExpandKeys.length > 8) {
+    return buildRecallResult("invalid_params", null, "", undefined, "", undefined);
+  }
+
+  const turnExec = runHookTurnWithTextSupplement(
+    {
+      workspace: input.workspace,
+      latest: query,
+      tags: mergedTags,
+      ...(input.expand !== undefined
+        ? { read: { claimKey: input.expand, level: "detail" as const } }
+        : {}),
+      ...(input.expandKeys !== undefined
+        ? { reads: mergedExpandKeys.map((claimKey) => ({ claimKey, level: "detail" as const })) }
+        : {}),
+      turnId: `${prefix}:${hex}`,
+      deliveryId,
+      budgetBytes: compileBudget,
+      includeTagCatalogue: true,
+      principal: input.principal,
+      workspaceObservation: input.workspaceObservation,
+      nowMs,
+    },
+    input.textPrefetch !== undefined,
+    input.textPrefetch,
+  );
+  const ht = turnExec.turn;
+  const noteSources = input.textPrefetch !== undefined ? turnExec.noteSources : undefined;
 
   if (ht.status === "capacity_exceeded" || ht.status === "mandatory_overflow") {
     return buildRecallResult("context_too_large", null, "", undefined, "", undefined);
@@ -429,6 +560,23 @@ export function runRecallPipeline(input: RecallPipelineInput): RecallPipelineRes
     }
   }
 
+  let expandedAll: ExpandedNoteResult[] | undefined;
+  if (input.expandKeys !== undefined) {
+    const outcomes = ht.readOutcomes ?? [];
+    expandedAll = mergedExpandKeys.map((claimKey, idx) => {
+      const outcome = outcomes[idx];
+      if (outcome && outcome.claimKey === claimKey) {
+        if (outcome.status === "delivered") {
+          return { claimKey, revisionId: outcome.revisionId, status: "delivered" as const };
+        }
+        if (outcome.status === "limited") {
+          return { claimKey, revisionId: outcome.revisionId, status: "limited" as const };
+        }
+      }
+      return { claimKey, revisionId: null, status: "not_found" as const };
+    });
+  }
+
   if (context.length > 0) {
     const contextBytes = Buffer.byteLength(context, "utf8");
     if (contextBytes > budget) {
@@ -457,6 +605,8 @@ export function runRecallPipeline(input: RecallPipelineInput): RecallPipelineRes
       expanded,
       fittedPressure.included ? fittedPressure.pressure : undefined,
       fittedPressure.text,
+      noteSources,
+      expandedAll,
     );
   }
 
@@ -483,5 +633,7 @@ export function runRecallPipeline(input: RecallPipelineInput): RecallPipelineRes
     expanded,
     fittedPressure.included ? fittedPressure.pressure : undefined,
     fittedPressure.text,
+    noteSources,
+    expandedAll,
   );
 }

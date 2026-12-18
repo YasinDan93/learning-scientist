@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { neutralizeNoticeLines } from "../core/injection-safety.ts";
 import type { TagCatalogueEntry } from "../core/tag-catalogue.ts";
+import type { ExplicitReadOutcome, ExplicitReadRequest } from "../kernel.ts";
 import {
   EvidenceReopeningEngine,
   type PublicEvidenceSource,
@@ -94,10 +95,13 @@ export function runKernelBackedHostTurn(input: {
   readonly workspace: string;
   readonly latest: string;
   readonly tags?: readonly string[];
-  readonly read?: { readonly claimKey: string; readonly scope?: DurableScope; readonly level: RecallLevel };
+  readonly read?: ExplicitReadRequest;
+  readonly reads?: readonly ExplicitReadRequest[];
   readonly turnId?: string;
   readonly deliveryId?: string;
   readonly budgetBytes?: number;
+  readonly softOptionalBudgetBytes?: number;
+  readonly softTagTableMaxBytes?: number;
   readonly includeTagCatalogue?: boolean;
   readonly principal?: string;
   readonly workspaceObservation?: WorkspaceObservation;
@@ -114,6 +118,7 @@ export function runKernelBackedHostTurn(input: {
   readonly bodyDigest?: string;
   readonly readStatus?: "delivered" | "limited" | "unavailable";
   readonly readRevisionId?: string | null;
+  readonly readOutcomes?: readonly ExplicitReadOutcome[];
   readonly tagCatalogue?: readonly TagCatalogueEntry[];
   readonly reason?: string;
 } {
@@ -179,6 +184,11 @@ export function runKernelBackedHostTurn(input: {
     const checkpointReserveBytes =
       checkpointLine !== null ? Buffer.byteLength(checkpointLine, "utf8") + 1 : 0;
     const compileBudgetBytes = Math.max(0, effectiveBudgetBytes - checkpointReserveBytes);
+    const compileSoftBudgetBytes =
+      input.softOptionalBudgetBytes !== undefined
+        ? Math.max(0, input.softOptionalBudgetBytes - checkpointReserveBytes)
+        : undefined;
+    const latestReserveBytes = hasLatest ? Buffer.byteLength(input.latest, "utf8") + 1 : 0;
 
     let phase1cCapacityExceeded = false;
     let sawExperienceStateMarker = false;
@@ -192,7 +202,14 @@ export function runKernelBackedHostTurn(input: {
       latest: input.latest,
       tags: input.tags ?? [],
       ...(input.read !== undefined ? { read: input.read } : {}),
+      ...(input.reads !== undefined ? { reads: input.reads } : {}),
       budgetBytes: compileBudgetBytes,
+      ...(compileSoftBudgetBytes !== undefined
+        ? { softOptionalBudgetBytes: compileSoftBudgetBytes }
+        : {}),
+      ...(input.softTagTableMaxBytes !== undefined
+        ? { softTagTableMaxBytes: input.softTagTableMaxBytes }
+        : {}),
       ...(input.includeTagCatalogue === true ? { includeTagCatalogue: true } : {}),
       usage: "unknown",
       transformSent: (sent, payload, entryMeta) => {
@@ -225,10 +242,14 @@ export function runKernelBackedHostTurn(input: {
           new Map(),
           kernelTrustedRevIds,
         );
+        const teamBudgetBytes =
+          compileSoftBudgetBytes !== undefined
+            ? Math.min(compileBudgetBytes, compileSoftBudgetBytes + latestReserveBytes)
+            : compileBudgetBytes;
         const withTeam = injectTeamEntriesWithBudget(
           trustSanitized,
           teamSegments,
-          compileBudgetBytes,
+          teamBudgetBytes,
         );
 
         const hasTrailingLatest =
@@ -330,6 +351,34 @@ export function runKernelBackedHostTurn(input: {
         if (assembled.reviewNeededCount > 0) {
           sawReviewNeededMarker = true;
         }
+        if (input.softOptionalBudgetBytes !== undefined) {
+          const safeNonLatestBytes = (items: readonly StructuredPacketEntry[]): number => {
+            const withoutLatest =
+              items.length > 0 && items[items.length - 1]!.meta.kind === "latest"
+                ? items.slice(0, -1)
+                : items;
+            return Buffer.byteLength(
+              withoutLatest.map((e) => neutralizeNoticeLines(e.text)).join("\n"),
+              "utf8",
+            );
+          };
+          while (safeNonLatestBytes(assembled.combined) > input.softOptionalBudgetBytes) {
+            let dropIdx = -1;
+            for (let i = bodyEntries.length - 1; i >= 0; i -= 1) {
+              const entry = bodyEntries[i]!;
+              if (entry.meta.kind === "note" && !entry.meta.mandatory) {
+                dropIdx = i;
+                break;
+              }
+            }
+            if (dropIdx < 0) break;
+            bodyEntries = [
+              ...bodyEntries.slice(0, dropIdx),
+              ...bodyEntries.slice(dropIdx + 1),
+            ];
+            assembled = assembleWithPhase1c(bodyEntries);
+          }
+        }
         if (
           (checkpointEntry !== null ||
             assembled.decisionCount > 0 ||
@@ -414,6 +463,7 @@ export function runKernelBackedHostTurn(input: {
       bodyDigest: res.observation.bodyDigest,
       ...(res.readStatus !== undefined ? { readStatus: res.readStatus } : {}),
       ...(res.readRevisionId !== undefined ? { readRevisionId: res.readRevisionId } : {}),
+      ...(res.readOutcomes !== undefined ? { readOutcomes: res.readOutcomes } : {}),
       ...(res.tagCatalogue !== undefined ? { tagCatalogue: res.tagCatalogue } : {}),
     };
   } finally {

@@ -1,9 +1,24 @@
 import { randomUUID } from "node:crypto";
 import type { HostVersionAssessmentV1 } from "../../../adapter-contract/contracts.ts";
 import { normalizeCodexUserPromptSubmit } from "../../../adapters/codex/user-prompt-submit.ts";
+import {
+  appendBlockIfMissing,
+  formatDetailForModel,
+  stripRawEntryMetaMarkers,
+} from "../../core/entry-taxonomy.ts";
 import { sanitizeLegacyWitnessLinesOnly } from "../../core/proof-tiers.ts";
 import type { TagCatalogueEntry } from "../../core/tag-catalogue.ts";
-import type { CompiledNoteSegment, CompiledPacketPayload, ScientistKernel } from "../../kernel.ts";
+import {
+  decodeHeaderFieldValue,
+  encodeHeaderFieldValue,
+  formatCompiledNoteSegmentHeader,
+  formatHeaderClaimRef,
+  type CompiledNoteSegment,
+  type CompiledPacketPayload,
+  type ExplicitReadOutcome,
+  type ExplicitReadRequest,
+  type ScientistKernel,
+} from "../../kernel.ts";
 import {
   PROTOCOL_SCHEMA_VERSION,
   syncCanonicalSha256,
@@ -41,41 +56,20 @@ export interface ComposedInvocationObservation {
 }
 
 export function renderCompiledNoteSegmentForHost(segment: CompiledNoteSegment): string {
-  const statusTag = segment.dependencyInvalidated
-    ? "stale_requires_inspection"
-    : segment.validity === "disputed" || segment.validity === "proposed" || segment.unresolvedForTurn
-      ? "conditional"
-      : segment.requiresInspectionBeforeAction
-        ? "stale_requires_inspection"
-        : "current";
-  const headerParts = [
-    `status=${statusTag}`,
-    `validity=${segment.validity}`,
-    `level=${segment.level}`,
-    `rev=${segment.revisionId}`,
-    `scope=${segment.scope}`,
-    `claim=${segment.claimKey}`,
-  ];
-  if (segment.mandatory) headerParts.push("mandatory=true");
-  if (segment.pinned) headerParts.push("pinned=true");
-  if (segment.requiresInspectionBeforeAction) headerParts.push("requires_inspection=true");
-  if (segment.invalidationReason) headerParts.push(`invalidation=${segment.invalidationReason}`);
-  if (segment.sourceRef) headerParts.push(`evidence=${segment.sourceRef}`);
-  if (segment.disputedByEventIds && segment.disputedByEventIds.length > 0) {
-    headerParts.push(`disputed_by=${segment.disputedByEventIds.join(",")}`);
-  }
-  if (segment.proofTier !== undefined) {
-    headerParts.push(`proof=${segment.proofTier}`);
-  }
+  const header = formatCompiledNoteSegmentHeader(segment);
+  const visibleSegmentText = formatDetailForModel(segment.text);
   const renderedBody =
     segment.proofTier === "execution_witnessed"
-      ? sanitizeLegacyWitnessLinesOnly(segment.text, { preserveExactColumnZeroCanonical: true })
-      : sanitizeLegacyWitnessLinesOnly(segment.text);
-  const lines = [`[${headerParts.join(" | ")}]`, renderedBody];
+      ? sanitizeLegacyWitnessLinesOnly(visibleSegmentText, { preserveExactColumnZeroCanonical: true })
+      : sanitizeLegacyWitnessLinesOnly(visibleSegmentText);
+  let body = renderedBody;
   if (segment.exceptionText) {
-    lines.push(`Exception: ${sanitizeLegacyWitnessLinesOnly(segment.exceptionText)}`);
+    const safeExc = sanitizeLegacyWitnessLinesOnly(stripRawEntryMetaMarkers(segment.exceptionText)).trim();
+    if (safeExc.length > 0) {
+      body = appendBlockIfMissing(body, `Exception: ${safeExc}`);
+    }
   }
-  return lines.join("\n");
+  return body.trim().length > 0 ? `${header}\n${body}` : header;
 }
 
 export interface ParsedHostSegmentHeader {
@@ -149,7 +143,7 @@ export function parseHostSegmentHeader(entry: string): ParsedHostSegmentHeader |
     const v = field.slice(eq + 1).trim();
     if (k === "status" && status === null) status = v;
     else if (k === "rev" && rev === null) rev = v;
-    else if (k === "scope" && scope === null) scope = v;
+    else if (k === "scope" && scope === null) scope = decodeHeaderFieldValue(v) ?? v;
     else if (k === "level" && level === null) level = v;
   }
   if (!status) return null;
@@ -208,7 +202,7 @@ export function renderCompiledPacketForHost(
   for (const conflict of payload.blockingConflicts) {
     const proposalIds = conflict.proposals.map((p) => p.proposedRevision.revisionId).join(",");
     sent.push(
-      `[blocking_conflict | id=${conflict.conflictId} | scope=${conflict.scope} | claim=${conflict.claimKey} | base=${conflict.baseRevisionId} | proposals=${proposalIds}]`,
+      `[blocking_conflict | id=${conflict.conflictId} | scope=${encodeHeaderFieldValue(conflict.scope)} | claim=${formatHeaderClaimRef(conflict.claimKey, conflict.baseRevisionId)} | base=${conflict.baseRevisionId} | proposals=${proposalIds}]`,
     );
     entryMeta.push({ kind: "other" });
   }
@@ -387,8 +381,11 @@ export class CodexHostAdapter {
     readonly deliveryId?: string;
     readonly latest: string;
     readonly tags: readonly string[];
-    readonly read?: { readonly claimKey: string; readonly scope?: DurableScope; readonly level: RecallLevel };
+    readonly read?: ExplicitReadRequest;
+    readonly reads?: readonly ExplicitReadRequest[];
     readonly budgetBytes: number;
+    readonly softOptionalBudgetBytes?: number;
+    readonly softTagTableMaxBytes?: number;
     readonly includeTagCatalogue?: boolean;
     readonly usage?: UsageMeasurement;
     /** Optional final host-side transform (e.g. per-reader fading or visible team instructions) bound into the durable receipt! */
@@ -409,6 +406,7 @@ export class CodexHostAdapter {
         readonly deliveredEntryByRevisionId: ReadonlyMap<string, string>;
         readonly readStatus?: "delivered" | "limited" | "unavailable";
         readonly readRevisionId?: string | null;
+        readonly readOutcomes?: readonly ExplicitReadOutcome[];
         readonly tagCatalogue?: readonly TagCatalogueEntry[];
       }
     | {
@@ -438,7 +436,14 @@ export class CodexHostAdapter {
       input: input.latest,
       tags: input.tags,
       ...(input.read !== undefined ? { read: input.read } : {}),
+      ...(input.reads !== undefined ? { reads: input.reads } : {}),
       budgetBytes: input.budgetBytes,
+      ...(input.softOptionalBudgetBytes !== undefined
+        ? { softOptionalBudgetBytes: input.softOptionalBudgetBytes }
+        : {}),
+      ...(input.softTagTableMaxBytes !== undefined
+        ? { softTagTableMaxBytes: input.softTagTableMaxBytes }
+        : {}),
       ...(input.includeTagCatalogue === true ? { includeTagCatalogue: true } : {}),
       usage: input.usage ?? "unknown",
       renderHostPayload: (ready, mode) => {
@@ -564,6 +569,26 @@ export class CodexHostAdapter {
       }
     }
 
+    let readOutcomesField: readonly ExplicitReadOutcome[] | undefined;
+    if (input.reads !== undefined && compiled.readOutcomes !== undefined) {
+      readOutcomesField = compiled.readOutcomes.map((outcome) => {
+        if (outcome.status === "delivered" || outcome.status === "limited") {
+          if (
+            outcome.revisionId !== null &&
+            !structuredDelivery.deliveredRevisionIds.includes(outcome.revisionId)
+          ) {
+            return { claimKey: outcome.claimKey, revisionId: null, status: "limited" as const };
+          }
+          return {
+            claimKey: outcome.claimKey,
+            revisionId: outcome.revisionId,
+            status: outcome.status,
+          };
+        }
+        return { claimKey: outcome.claimKey, revisionId: null, status: "unavailable" as const };
+      });
+    }
+
     return {
       status: "ready",
       packetId: compiled.packetId,
@@ -574,6 +599,7 @@ export class CodexHostAdapter {
       cueOnlyRevisionIds: structuredDelivery.cueOnlyRevisionIds,
       deliveredEntryByRevisionId: structuredDelivery.deliveredEntryByRevisionId,
       ...(readFields !== null ? readFields : {}),
+      ...(readOutcomesField !== undefined ? { readOutcomes: readOutcomesField } : {}),
       ...(compiled.tagCatalogue !== undefined ? { tagCatalogue: compiled.tagCatalogue } : {}),
     };
   }

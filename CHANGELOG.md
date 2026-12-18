@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0 - 2026-12-18
+
+### Changed
+
+- Hosts and `ls_recall` now receive notes at summary level by default; full detail is read on demand. Raw entry-metadata JSON no longer appears in model-visible text, and repeated lines across a note's blocks are removed (lines inside one block and inside code fences are kept).
+- Hook injections have a 4096-byte soft budget for optional notes (tag table capped at 1536 bytes) when `contextBudgetBytes` is not set. Mandatory notes are not subject to the soft budget; they must still fit the hard budget. Set `contextBudgetBytes` to choose your own budget.
+- `ls_recall` accepts `expandKeys` (up to 8) to read several notes in one call.
+- Every note header shows `date=YYYY-MM-DD`.
+- Recall follows recorded note relations: a user-confirmed note that supersedes or merges older notes replaces them (they can still be expanded by `claimKey`); a replacement that does not fit the budget, or whose dependencies are invalidated, does not hide the older note; unconfirmed results never hide a note and are listed next to it as `variant_of=`; conflicting notes are placed together with `conflicts_with=`.
+- A claim key that would break a header line (`|`, `[`, `]`, `,`, control characters, or a leading `rev:`) is shown as `claim=rev:<revisionId>`; pass that to `expand` / `expandKeys`. Other header values are percent-encoded where needed.
+- `expand` / `expandKeys` accept claim keys up to 256 characters.
+- Text prefetch also matches on a note's conditions.
+- Revised MCP server instructions, tool descriptions and `templates/mcp/rules.md`, including how to handle notes that disagree. **If you pasted the rules into your project, paste the new file again.**
+- No storage schema change.
+
 ## 0.2.0 - 2026-12-13
 
 ### Fixed

@@ -546,8 +546,8 @@ describe("r11 Phase 1b Public Acceptance Suite (P1B-01 through P1B-24)", () => {
     expect(inspected.renderedDetail).toContain("Reported example (unverified): 2 * 3 = 6");
     expect(inspected.renderedDetail).toContain("Reported example (unverified): bom-zwsp-bidi");
     expect(inspected.renderedDetail).toContain("Reported example (unverified): mid-zwsp");
-    // Machine MEMORY_ENTRY_META_JSON line MUST remain intact!
-    expect(inspected.renderedDetail).toContain(MEMORY_ENTRY_META_PREFIX);
+    // Machine MEMORY_ENTRY_META_JSON line is rendered as readable lines or omitted (R1); never as raw JSON.
+    expect(inspected.renderedDetail).not.toContain(MEMORY_ENTRY_META_PREFIX); // R1 (design group): raw META JSON no longer model-visible in ls_inspect output
 
     // 2. Exit 2: kernel.inspect across cue, summary, and detail
     {
@@ -586,7 +586,7 @@ describe("r11 Phase 1b Public Acceptance Suite (P1B-01 through P1B-24)", () => {
     const hostCombined = (hostTurn.sent ?? []).join("\n");
     assertNoForgedLeak(hostCombined, "runKernelBackedHostTurn");
     expect(hostCombined).toContain("Reported example (unverified):");
-    expect(hostCombined).toContain(MEMORY_ENTRY_META_PREFIX);
+    expect(hostCombined).not.toContain(MEMORY_ENTRY_META_PREFIX); // R1 (design group): raw META JSON is no longer model-visible
 
     // 4. Exit 4: solve (runLearningSolve) — also verify legacy STRUCTURED_RULE_JSON stays intact
     //    when an indented Witnessed check line sits inside the same note!
@@ -675,7 +675,7 @@ describe("r11 Phase 1b Public Acceptance Suite (P1B-01 through P1B-24)", () => {
     expect(vfInsp.renderedDetail).not.toContain("rcpt-decoy-999");
     expect(vfInsp.renderedDetail).toContain("Reported example (unverified): spoofed-line");
     expect(vfInsp.renderedDetail).toContain(`Witnessed check (receipt=${minted.receiptId!}): trials=T1`);
-    expect(vfInsp.renderedDetail).toContain(MEMORY_ENTRY_META_PREFIX);
+    expect(vfInsp.renderedDetail).not.toContain(MEMORY_ENTRY_META_PREFIX); // R1 (design group): raw META JSON is no longer model-visible
 
     const vfHostTurn = runKernelBackedHostTurn({
       workspace: ws,
@@ -685,7 +685,7 @@ describe("r11 Phase 1b Public Acceptance Suite (P1B-01 through P1B-24)", () => {
     const vfHostText = (vfHostTurn.sent ?? []).join("\n");
     expect(vfHostText).not.toContain("rcpt-decoy-999");
     expect(vfHostText).toContain(`Witnessed check (receipt=${minted.receiptId!}): trials=T1`);
-    expect(vfHostText).toContain(MEMORY_ENTRY_META_PREFIX);
+    expect(vfHostText).not.toContain(MEMORY_ENTRY_META_PREFIX); // R1 (design group): raw META JSON is no longer model-visible
 
     const directWitnessedAdapter = renderCompiledNoteSegmentForHost({
       revisionId: vf.revisionId!,

@@ -14,8 +14,11 @@ import { recallTagsForPrompt } from "../../extraction/recall-tags.ts";
 import {
   clampContextBudgetBytes,
   composeHookInjection,
+  HOOK_SOFT_BUDGET_BYTES,
+  HOOK_SOFT_TAG_TABLE_MAX_BYTES,
+  RETRIEVED_NOTES_LINE_RESERVE_BYTES,
+  runHookTurnWithTextSupplement,
 } from "../../session/recall-pipeline.ts";
-import { runKernelBackedHostTurn } from "../../session/reopen-and-host-turn.ts";
 import { loadM2Sidecar } from "../../session/sidecar.ts";
 import { openAuthorizedWorkspaceKernelReadOnly } from "../../session/workspace-store.ts";
 import { syncCanonicalSha256 } from "../../store/types.ts";
@@ -33,6 +36,7 @@ export interface ClaudeHookRuntimeBinding extends TrustedHostBinding {
   readonly versionAssessment: HostVersionAssessmentV1;
   readonly contextBudgetBytes?: number;
   readonly tagTable?: boolean;
+  readonly textPrefetch?: boolean;
 }
 
 export interface ClaudeHookTurnResult {
@@ -40,6 +44,8 @@ export interface ClaudeHookTurnResult {
   readonly reason: string;
   readonly turnKey: string | null;
   readonly deliveryId: string | null;
+  readonly textPrefetchCount?: number;
+  readonly textPrefetchBytes?: number;
 }
 
 export interface ClaudeHookRuntime {
@@ -133,7 +139,10 @@ function checkReadOnlyAuthorization(
 export function createClaudeHookRuntime(binding: ClaudeHookRuntimeBinding): ClaudeHookRuntime {
   const caps = createTrustedHostCapabilities(binding);
   const expectedPrincipal = binding.authenticatedPrincipal.trim();
+  const hasExplicitBudget =
+    typeof binding.contextBudgetBytes === "number" && Number.isFinite(binding.contextBudgetBytes);
   const contextBudget = resolveContextBudgetBytes(binding.contextBudgetBytes);
+  const useSoftBudget = !hasExplicitBudget;
 
   return {
     userTurn: caps.userTurn,
@@ -183,23 +192,41 @@ export function createClaudeHookRuntime(binding: ClaudeHookRuntimeBinding): Clau
         const prompt = parsed.event.prompt;
         const hasPrompt = prompt.trim().length > 0;
         const promptBytes = hasPrompt ? Buffer.byteLength(prompt, "utf8") : 0;
-        const compileBudgetBytes = contextBudget + (hasPrompt ? promptBytes + 1 : 0);
+        const textPrefetchEnabled = binding.textPrefetch === true;
+        const notesBudget = textPrefetchEnabled
+          ? Math.max(0, contextBudget - RETRIEVED_NOTES_LINE_RESERVE_BYTES)
+          : contextBudget;
+        const compileBudgetBytes = notesBudget + (hasPrompt ? promptBytes + 1 : 0);
+        const softBudget = HOOK_SOFT_BUDGET_BYTES;
+        const softNotesBudget = textPrefetchEnabled
+          ? Math.max(0, softBudget - RETRIEVED_NOTES_LINE_RESERVE_BYTES)
+          : softBudget;
         const tags = recallTagsForPrompt(prompt);
         const deliveryId = claudeDeliveryId(sessionId, promptId);
 
         const includeTagTable = binding.tagTable === true;
-        const ht = runKernelBackedHostTurn({
-          workspace: binding.workspace,
-          latest: prompt,
-          tags,
-          turnId: turnKey,
-          deliveryId,
-          budgetBytes: compileBudgetBytes,
-          ...(includeTagTable ? { includeTagCatalogue: true } : {}),
-          principal: expectedPrincipal,
-          workspaceObservation: binding.workspaceObservation,
-          nowMs,
-        });
+        const turnExec = runHookTurnWithTextSupplement(
+          {
+            workspace: binding.workspace,
+            latest: prompt,
+            tags,
+            turnId: turnKey,
+            deliveryId,
+            budgetBytes: compileBudgetBytes,
+            ...(useSoftBudget
+              ? {
+                  softOptionalBudgetBytes: softNotesBudget,
+                  ...(includeTagTable ? { softTagTableMaxBytes: HOOK_SOFT_TAG_TABLE_MAX_BYTES } : {}),
+                }
+              : {}),
+            ...(includeTagTable ? { includeTagCatalogue: true } : {}),
+            principal: expectedPrincipal,
+            workspaceObservation: binding.workspaceObservation,
+            nowMs,
+          },
+          textPrefetchEnabled,
+        );
+        const ht = turnExec.turn;
 
         if (ht.status === "capacity_exceeded" || ht.status === "mandatory_overflow") {
           return emptyTurnResult("context_too_large", ht.reason ?? ht.status, turnKey);
@@ -230,8 +257,10 @@ export function createClaudeHookRuntime(binding: ClaudeHookRuntimeBinding): Clau
         const composed = composeHookInjection({
           notesContext,
           tagCatalogue: ht.tagCatalogue,
-          budgetBytes: contextBudget,
+          budgetBytes: useSoftBudget ? softBudget : contextBudget,
+          ...(useSoftBudget ? { tagTableMaxBytes: HOOK_SOFT_TAG_TABLE_MAX_BYTES } : {}),
           includeTagTable,
+          ...(textPrefetchEnabled ? { includeRetrievedNotesLine: true } : {}),
           workspace: binding.workspace,
           principal: expectedPrincipal,
           workspaceObservation: binding.workspaceObservation,
@@ -257,6 +286,12 @@ export function createClaudeHookRuntime(binding: ClaudeHookRuntimeBinding): Clau
           reason: composed.reason,
           turnKey,
           deliveryId: composed.reason === "injected" ? deliveryId : null,
+          ...(textPrefetchEnabled
+            ? {
+                textPrefetchCount: turnExec.textPrefetchCount ?? 0,
+                textPrefetchBytes: turnExec.textPrefetchBytes ?? 0,
+              }
+            : {}),
         };
       } catch {
         return emptyTurnResult("internal_error", "internal_error", turnKey);

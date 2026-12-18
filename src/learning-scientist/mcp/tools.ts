@@ -89,7 +89,12 @@ interface ProposeArgs {
 export type ValidatedToolCall =
   | {
       readonly name: "ls_recall";
-      readonly args: { readonly query: string; readonly tags?: readonly string[]; readonly expand?: string };
+      readonly args: {
+        readonly query: string;
+        readonly tags?: readonly string[];
+        readonly expand?: string;
+        readonly expandKeys?: readonly string[];
+      };
     }
   | { readonly name: "ls_tags"; readonly args: { readonly offset: number } }
   | {
@@ -123,12 +128,13 @@ export const MCP_TOOLS = [
   {
     name: "ls_recall" as const,
     description:
-      "Recall project memory, checkpoints, and cautions relevant to a task query. Query with a few short keywords (identifiers, file types, topic words), also in the language the notes use. Pass expand with a note's claimKey to read that note at detail level. Every response appends a tag table of retrievable tags in this notebook when budget permits; if nothing relevant came back, pick fitting tags from the tag table (even in another language) and call ls_recall again with tags (or run learning-scientist recall from the command line). Call ls_tags if the tag table was truncated.",
+      "Recall project memory, checkpoints, and cautions relevant to a task query. Query with a few short keywords (identifiers, file types, topic words), also in the language the notes use. To read full detail, pass every claimKey you need in one call as expandKeys (up to 8). Every response appends a tag table of retrievable tags in this notebook when budget permits; if nothing relevant came back, pick fitting tags from the tag table (even in another language) and call ls_recall again with tags (or run learning-scientist recall from the command line).",
     inputSchema: objS(
       {
         query: strS(4096),
         tags: { type: "array", maxItems: 16, items: strS(64) },
-        expand: strS(128),
+        expand: strS(256),
+        expandKeys: { type: "array", maxItems: 8, items: strS(256) },
       },
       ["query"],
     ),
@@ -238,7 +244,7 @@ export function listMcpTools(binding: LearningMcpWorkspaceBinding | null): reado
   ];
 }
 
-const RECALL_KEYS = new Set(["query", "tags", "expand"]);
+const RECALL_KEYS = new Set(["query", "tags", "expand", "expandKeys"]);
 const TAGS_KEYS = new Set(["offset"]);
 const RAW_ADD_KEYS = new Set(["kind", "text", "tags", "pointer"]);
 const CONSOLIDATE_KEYS = new Set(["maxRawItems"]);
@@ -344,13 +350,40 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
     let expand: string | undefined;
     if (hasOwn(args, "expand")) {
       if (
-        !validStr(args.expand, 128) ||
+        !validStr(args.expand, 256) ||
         args.expand.trim() !== args.expand ||
         hasForbiddenProposalText(args.expand, false)
       ) {
-        return invalid("expand must be 1..128 non-blank chars without control characters");
+        return invalid("expand must be 1..256 non-blank chars without control characters");
       }
       expand = args.expand;
+    }
+    let expandKeys: string[] | undefined;
+    if (hasOwn(args, "expandKeys")) {
+      if (!Array.isArray(args.expandKeys) || args.expandKeys.length > 8) {
+        return invalid("expandKeys must be an array of at most 8 items");
+      }
+      expandKeys = [];
+      for (const item of args.expandKeys) {
+        if (
+          !validStr(item, 256) ||
+          item.trim() !== item ||
+          hasForbiddenProposalText(item, false)
+        ) {
+          return invalid("each expandKeys item must be 1..256 non-blank chars without control characters");
+        }
+        expandKeys.push(item);
+      }
+    }
+    if (expand !== undefined || expandKeys !== undefined) {
+      const merged = new Set<string>();
+      if (expand !== undefined) merged.add(expand);
+      if (expandKeys !== undefined) {
+        for (const key of expandKeys) merged.add(key);
+      }
+      if (merged.size > 8) {
+        return invalid("merged expand and expandKeys must be <= 8 unique items");
+      }
     }
     return {
       ok: true,
@@ -360,6 +393,7 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
           query: args.query,
           ...(tags !== undefined ? { tags } : {}),
           ...(expand !== undefined ? { expand } : {}),
+          ...(expandKeys !== undefined ? { expandKeys } : {}),
         },
       },
     };
@@ -714,6 +748,7 @@ export function executeValidatedToolCall(call: ValidatedToolCall, ctx: McpToolEx
           query: call.args.query,
           ...(call.args.tags !== undefined ? { tags: call.args.tags } : {}),
           ...(call.args.expand !== undefined ? { expand: call.args.expand } : {}),
+          ...(call.args.expandKeys !== undefined ? { expandKeys: call.args.expandKeys } : {}),
           ...(ctx.binding.contextBudgetBytes !== undefined
             ? { budgetBytes: ctx.binding.contextBudgetBytes }
             : {}),

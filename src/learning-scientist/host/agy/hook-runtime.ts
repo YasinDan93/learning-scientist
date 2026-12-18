@@ -9,8 +9,11 @@ import { recallTagsForPrompt } from "../../extraction/recall-tags.ts";
 import {
   clampContextBudgetBytes,
   composeHookInjection,
+  HOOK_SOFT_BUDGET_BYTES,
+  HOOK_SOFT_TAG_TABLE_MAX_BYTES,
+  RETRIEVED_NOTES_LINE_RESERVE_BYTES,
+  runHookTurnWithTextSupplement,
 } from "../../session/recall-pipeline.ts";
-import { runKernelBackedHostTurn } from "../../session/reopen-and-host-turn.ts";
 import { loadM2Sidecar } from "../../session/sidecar.ts";
 import { openAuthorizedWorkspaceKernelReadOnly } from "../../session/workspace-store.ts";
 import { syncCanonicalSha256 } from "../../store/types.ts";
@@ -43,6 +46,7 @@ export interface AgyHookRuntimeBinding extends TrustedHostBinding {
   readonly stateDir: string;
   readonly contextBudgetBytes?: number;
   readonly tagTable?: boolean;
+  readonly textPrefetch?: boolean;
 }
 
 export interface AgyHookRuntimeResult {
@@ -52,6 +56,8 @@ export interface AgyHookRuntimeResult {
   readonly receiptIds: readonly string[];
   readonly skipped: Readonly<Record<string, number>>;
   readonly deliveryId: string | null;
+  readonly textPrefetchCount?: number;
+  readonly textPrefetchBytes?: number;
 }
 
 export interface AgyHookRuntime {
@@ -263,7 +269,10 @@ function validateCommonInput(
 export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRuntime {
   const caps = createTrustedHostCapabilities(binding);
   const expectedPrincipal = binding.authenticatedPrincipal.trim();
+  const hasExplicitBudget =
+    typeof binding.contextBudgetBytes === "number" && Number.isFinite(binding.contextBudgetBytes);
   const contextBudget = resolveContextBudgetBytes(binding.contextBudgetBytes);
+  const useSoftBudget = !hasExplicitBudget;
 
   const runReceiptPhase = (
     payloadObj: Record<string, unknown>,
@@ -494,24 +503,42 @@ export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRun
         // W-4: Compile delivery-only host packet (no prompt echo).
         const hasPrompt = lastUserInput.trim().length > 0;
         const promptBytes = hasPrompt ? Buffer.byteLength(lastUserInput, "utf8") : 0;
-        const compileBudgetBytes = packetBudget + (hasPrompt ? promptBytes + 1 : 0);
+        const textPrefetchEnabled = binding.textPrefetch === true;
+        const notesBudget = textPrefetchEnabled
+          ? Math.max(0, packetBudget - RETRIEVED_NOTES_LINE_RESERVE_BYTES)
+          : packetBudget;
+        const compileBudgetBytes = notesBudget + (hasPrompt ? promptBytes + 1 : 0);
+        const softPacketBudget = Math.max(0, HOOK_SOFT_BUDGET_BYTES - prefixBytes - 1);
+        const softNotesBudget = textPrefetchEnabled
+          ? Math.max(0, softPacketBudget - RETRIEVED_NOTES_LINE_RESERVE_BYTES)
+          : softPacketBudget;
         const tags = recallTagsForPrompt(lastUserInput);
         const turnId = agyTurnKey(conversationId, initialNumSteps);
         const deliveryId = agyDeliveryId(conversationId, initialNumSteps);
 
         const includeTagTable = binding.tagTable === true;
-        const ht = runKernelBackedHostTurn({
-          workspace: binding.workspace,
-          latest: lastUserInput,
-          tags,
-          turnId,
-          deliveryId,
-          budgetBytes: compileBudgetBytes,
-          ...(includeTagTable ? { includeTagCatalogue: true } : {}),
-          principal: expectedPrincipal,
-          workspaceObservation: binding.workspaceObservation,
-          nowMs,
-        });
+        const turnExec = runHookTurnWithTextSupplement(
+          {
+            workspace: binding.workspace,
+            latest: lastUserInput,
+            tags,
+            turnId,
+            deliveryId,
+            budgetBytes: compileBudgetBytes,
+            ...(useSoftBudget
+              ? {
+                  softOptionalBudgetBytes: softNotesBudget,
+                  ...(includeTagTable ? { softTagTableMaxBytes: HOOK_SOFT_TAG_TABLE_MAX_BYTES } : {}),
+                }
+              : {}),
+            ...(includeTagTable ? { includeTagCatalogue: true } : {}),
+            principal: expectedPrincipal,
+            workspaceObservation: binding.workspaceObservation,
+            nowMs,
+          },
+          textPrefetchEnabled,
+        );
+        const ht = turnExec.turn;
 
         if (ht.status === "capacity_exceeded" || ht.status === "mandatory_overflow") {
           persistNonInjectState();
@@ -566,8 +593,10 @@ export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRun
         const composed = composeHookInjection({
           notesContext,
           tagCatalogue: ht.tagCatalogue,
-          budgetBytes: packetBudget,
+          budgetBytes: useSoftBudget ? softPacketBudget : packetBudget,
+          ...(useSoftBudget ? { tagTableMaxBytes: HOOK_SOFT_TAG_TABLE_MAX_BYTES } : {}),
           includeTagTable,
+          ...(textPrefetchEnabled ? { includeRetrievedNotesLine: true } : {}),
           workspace: binding.workspace,
           principal: expectedPrincipal,
           workspaceObservation: binding.workspaceObservation,
@@ -616,6 +645,12 @@ export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRun
           receiptIds,
           skipped,
           deliveryId: composed.reason === "injected" ? deliveryId : null,
+          ...(textPrefetchEnabled
+            ? {
+                textPrefetchCount: turnExec.textPrefetchCount ?? 0,
+                textPrefetchBytes: turnExec.textPrefetchBytes ?? 0,
+              }
+            : {}),
         };
       } catch {
         return quietRuntimeResult("internal_error");

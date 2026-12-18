@@ -1,3 +1,4 @@
+import { withInjectionDefaultLevelScope } from "../../src/learning-scientist/core/text-prefetch.ts";
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,16 +60,19 @@ describe("r11 2b.1 internal verification", () => {
     expect(longEnTags.length).toBeGreaterThan(MAX_RECALL_TAGS);
 
     // Compare host-turn packet compiled with legacy tags vs hook runtime emission using recallTagsForPrompt.
-    const baselineTurn = runKernelBackedHostTurn({
-      workspace: w,
-      latest: prompt,
-      tags: legacyTags,
-      turnId: "codex:sess1:turnA",
-      deliveryId: "dlv-baseline-en",
-      budgetBytes: 2400 + Buffer.byteLength(prompt, "utf8") + 1,
-      principal: P,
-      nowMs: 1_700_000_000_000,
-    });
+    // R1 (design group): hook delivery runs inside the summary-default injection scope; the baseline must too.
+    const baselineTurn = withInjectionDefaultLevelScope("summary", () =>
+      runKernelBackedHostTurn({
+        workspace: w,
+        latest: prompt,
+        tags: legacyTags,
+        turnId: "codex:sess1:turnA",
+        deliveryId: "dlv-baseline-en",
+        budgetBytes: 2400 + Buffer.byteLength(prompt, "utf8") + 1,
+        principal: P,
+        nowMs: 1_700_000_000_000,
+      }),
+    );
     expect(baselineTurn.status).toBe("ready");
     const rawSent = baselineTurn.sent ?? [];
     const expectedContext = (

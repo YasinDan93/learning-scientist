@@ -6,8 +6,10 @@
 import { randomUUID } from "node:crypto";
 import {
   appendMemoryEntryMeta,
+  formatDetailForModel,
   parseMemoryEntryMeta,
   projectEntryKindToNoteKind,
+  stripRawEntryMetaMarkers,
   validatePrincipleFourSlotPayload,
   validateWorkedErrorPayload,
   type MemoryEntryKind,
@@ -2476,7 +2478,10 @@ export function inspectEntryWithTrust(input: {
     });
     const historical =
       rev.validity === "superseded" || repo.isRevisionSuperseded(projectNamespace, rev.revisionId);
-    const renderedDetail = renderSanitizedBodyWithVerifiedWitness(rev.effectiveContent.detail, trust);
+    const renderedDetail = renderSanitizedBodyWithVerifiedWitness(
+      formatDetailForModel(rev.effectiveContent.detail),
+      trust,
+    );
 
     let sourceErrorStatus: "available" | "unavailable" | "none" = "none";
     let sourceErrorSummary: string | null = null;
@@ -2494,7 +2499,9 @@ export function inspectEntryWithTrust(input: {
         repo.isSourceGrantActive(srcRev.grantId, srcRev.grantGeneration, nowMs, { projectNamespace });
       if (srcActive && srcRev) {
         sourceErrorStatus = "available";
-        sourceErrorSummary = sanitizeLegacyWitnessLinesOnly(srcRev.effectiveContent.summary);
+        sourceErrorSummary = sanitizeLegacyWitnessLinesOnly(
+          stripRawEntryMetaMarkers(srcRev.effectiveContent.summary),
+        );
       } else {
         // A03 / N03: NEVER leak erased or revoked source error title or body!
         sourceErrorStatus = "unavailable";

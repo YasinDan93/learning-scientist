@@ -2520,6 +2520,32 @@ export class InMemoryScientistRepository implements ScientistRepository {
     return result;
   }
 
+  getRevisionConditions(revisionIds: readonly string[]): ReadonlyMap<string, string> {
+    const result = new Map<string, string>();
+    for (const revId of revisionIds) {
+      const rev = this.revisions.get(revId);
+      if (rev) {
+        result.set(revId, rev.effectiveContent.conditions);
+      }
+    }
+    return result;
+  }
+
+  getSupersededTargetRevisionIds(revisionIds: readonly string[]): ReadonlyMap<string, string> {
+    const result = new Map<string, string>();
+    for (const revId of revisionIds) {
+      const rev = this.revisions.get(revId);
+      if (
+        rev &&
+        typeof rev.supersededTargetRevisionId === "string" &&
+        rev.supersededTargetRevisionId.length > 0
+      ) {
+        result.set(revId, rev.supersededTargetRevisionId);
+      }
+    }
+    return result;
+  }
+
   getConsolidationRun(
     projectNamespace: string,
     runId: string,

@@ -150,13 +150,21 @@ jobs:
           if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
             PRERELEASE_FLAG+=(--prerelease)
           fi
+          # Use release-notes/<tag>.md from the tagged commit when it exists;
+          # otherwise fall back to GitHub's generated notes.
+          NOTES_FILE="${GITHUB_WORKSPACE}/release-notes/${GITHUB_REF_NAME}.md"
+          if [ -f "$NOTES_FILE" ]; then
+            NOTES_FLAG=(--notes-file "$NOTES_FILE")
+          else
+            NOTES_FLAG=(--generate-notes)
+          fi
           IS_DRAFT="$(gh release view "${GITHUB_REF_NAME}" --json isDraft -q .isDraft 2>/dev/null || echo "absent")"
           if [ "$IS_DRAFT" = "true" ]; then
             gh release upload "${GITHUB_REF_NAME}" learning-scientist-* SHA256SUMS --clobber
           elif [ "$IS_DRAFT" = "absent" ]; then
             gh release create "${GITHUB_REF_NAME}" learning-scientist-* SHA256SUMS \
               --title "${GITHUB_REF_NAME}" \
-              --generate-notes \
+              "${NOTES_FLAG[@]}" \
               --draft \
               ${PRERELEASE_FLAG[@]+"${PRERELEASE_FLAG[@]}"}
           else

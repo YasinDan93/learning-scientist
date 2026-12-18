@@ -406,3 +406,277 @@ export function inferLegacyEntryKindFromNoteKind(kind: NoteKind): MemoryEntryKin
       return "decision_or_rule";
   }
 }
+
+// ---- R1-2 / R1.1 pure model-visible rendering helpers (zero regex literals, zero IO) ----
+
+interface FenceState {
+  readonly char: "`" | "~";
+  readonly length: number;
+}
+
+function isRawEntryMetaLine(line: string): boolean {
+  const trimmedStart = line.trimStart();
+  return (
+    trimmedStart.startsWith(MEMORY_ENTRY_META_PREFIX) ||
+    trimmedStart.startsWith(ENTRY_TRUST_HEADER_PREFIX)
+  );
+}
+
+/**
+ * Removes whole lines whose leading-whitespace-trimmed content starts with
+ * `MEMORY_ENTRY_META_JSON:` or `MEMORY_ENTRY_HEADER_JSON:` (inside or outside code fences,
+ * whether valid JSON or malformed). Mid-line mentions of these prefixes are preserved verbatim.
+ */
+export function stripRawEntryMetaMarkers(text: string): string {
+  if (!text.includes(MEMORY_ENTRY_META_PREFIX) && !text.includes(ENTRY_TRUST_HEADER_PREFIX)) {
+    return text;
+  }
+  const lines = text.split("\n");
+  const kept: string[] = [];
+  let removedAny = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (isRawEntryMetaLine(line)) {
+      removedAny = true;
+      continue;
+    }
+    kept.push(line);
+  }
+  return removedAny ? kept.join("\n") : text;
+}
+
+/**
+ * Formats structured `worked_error` and `principle_with_boundary` metadata payloads as compact
+ * human-readable lines for detail-level model rendering. Other kinds emit zero lines.
+ */
+export function formatMemoryEntryMetaLines(meta: MemoryEntryMetaV1): readonly string[] {
+  if (meta.entryKind === "worked_error" && meta.workedError) {
+    const w = meta.workedError;
+    const lines: string[] = [
+      stripRawEntryMetaMarkers(`Wrong judgment: ${w.wrongJudgment}`),
+      stripRawEntryMetaMarkers(`Root cause: ${w.rootCause}`),
+      stripRawEntryMetaMarkers(`Check: ${w.checkCriterion}`),
+    ];
+    if (w.counterexample !== undefined && w.counterexample.trim().length > 0) {
+      lines.push(stripRawEntryMetaMarkers(`Counterexample: ${w.counterexample}`));
+    }
+    return lines;
+  }
+  if (meta.entryKind === "principle_with_boundary" && meta.principle) {
+    const p = meta.principle;
+    return [
+      stripRawEntryMetaMarkers(`Clue: ${p.clue}`),
+      stripRawEntryMetaMarkers(`Abstraction: ${p.abstraction}`),
+      stripRawEntryMetaMarkers(`Carry conditions: ${p.carryConditions}`),
+      stripRawEntryMetaMarkers(`Failure boundary: ${p.failureBoundary}`),
+    ];
+  }
+  return [];
+}
+
+/**
+ * Converts a stored detail body into model-visible text: strips whole `MEMORY_ENTRY_META_JSON:` /
+ * `MEMORY_ENTRY_HEADER_JSON:` lines and appends readable short lines for valid `worked_error`
+ * or `principle_with_boundary` metadata. Malformed or other-kind metadata emits zero lines.
+ */
+export function formatDetailForModel(detail: string): string {
+  const parsed = parseMemoryEntryMeta(detail);
+  const body = stripRawEntryMetaMarkers(detail);
+  const metaLines = parsed.kind === "valid" ? formatMemoryEntryMetaLines(parsed.meta) : [];
+  if (metaLines.length === 0) {
+    return body;
+  }
+  const suffix = metaLines.join("\n");
+  return body.trim().length > 0 ? `${body}\n${suffix}` : suffix;
+}
+
+const PROGRAM_VALIDITY_BANNERS: readonly string[] = Object.freeze([
+  "[PROPOSED / UNVERIFIED]",
+  "[AUTO / NOT USER-CONFIRMED]",
+  "[SUPERSEDED / HISTORICAL]",
+  "[DISPUTED]",
+]);
+
+function stripLeadingProgramBanners(trimmedLine: string): string {
+  let pos = 0;
+  while (pos < trimmedLine.length && trimmedLine.charCodeAt(pos) === 0x5b) {
+    let matchedBanner: string | null = null;
+    for (let i = 0; i < PROGRAM_VALIDITY_BANNERS.length; i += 1) {
+      const banner = PROGRAM_VALIDITY_BANNERS[i]!;
+      if (trimmedLine.startsWith(banner, pos)) {
+        const after = pos + banner.length;
+        if (after === trimmedLine.length || trimmedLine[after]!.trim().length === 0) {
+          matchedBanner = banner;
+          break;
+        }
+      }
+    }
+    if (matchedBanner === null) break;
+    pos += matchedBanner.length;
+    while (pos < trimmedLine.length && trimmedLine[pos]!.trim().length === 0) {
+      pos += 1;
+    }
+  }
+  return trimmedLine.slice(pos);
+}
+
+function normalizeLineDedupKey(line: string): string {
+  const trimmed = line.trim();
+  if (trimmed.length === 0) return "";
+  const stripped = stripLeadingProgramBanners(trimmed);
+  return stripped.length > 0 ? stripped : trimmed;
+}
+
+function scanFencePrefix(line: string): {
+  readonly char: "`" | "~";
+  readonly length: number;
+  readonly rest: string;
+} | null {
+  let pos = 0;
+  while (pos < line.length && pos < 3 && line.charCodeAt(pos) === 0x20) {
+    pos += 1;
+  }
+  if (pos >= line.length) return null;
+  const ch = line[pos];
+  if (ch !== "`" && ch !== "~") return null;
+  let end = pos;
+  while (end < line.length && line[end] === ch) {
+    end += 1;
+  }
+  const length = end - pos;
+  if (length < 3) return null;
+  return { char: ch, length, rest: line.slice(end) };
+}
+
+function isFenceOpening(line: string): FenceState | null {
+  const prefix = scanFencePrefix(line);
+  if (!prefix) return null;
+  if (prefix.char === "`" && prefix.rest.includes("`")) {
+    return null;
+  }
+  return { char: prefix.char, length: prefix.length };
+}
+
+function isFenceClosing(line: string, fence: FenceState): boolean {
+  const prefix = scanFencePrefix(line);
+  if (!prefix) return false;
+  return (
+    prefix.char === fence.char &&
+    prefix.length >= fence.length &&
+    prefix.rest.trim().length === 0
+  );
+}
+
+/**
+ * Cross-block deduplication (R1.1-1 / R1.1-2):
+ * - Removes a non-blank, non-fenced line ONLY when an equivalent line (ignoring leading
+ *   square-bracket banners) appeared outside fences in an EARLIER block.
+ * - Preserves all repeated lines and blank lines within the same block.
+ * - Preserves fenced code blocks (``` or ~~~, >=3 chars; closed by same char of length >= opener
+ *   with only trailing whitespace; unclosed fences extend to the end of their block). Fence lines
+ *   and lines inside fences are never deleted and never recorded as seen for later blocks.
+ */
+export function deduplicateAcrossBlocks(blocks: readonly string[]): string {
+  const seenFromEarlierBlocks = new Set<string>();
+  const renderedBlocks: string[] = [];
+
+  for (let b = 0; b < blocks.length; b += 1) {
+    const block = blocks[b]!;
+    if (block.length === 0) {
+      continue;
+    }
+    const lines = block.split("\n");
+    const keptLines: string[] = [];
+    const seenInThisBlock: string[] = [];
+    let activeFence: FenceState | null = null;
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!;
+      if (activeFence !== null) {
+        keptLines.push(line);
+        if (isFenceClosing(line, activeFence)) {
+          activeFence = null;
+        }
+        continue;
+      }
+      const opened = isFenceOpening(line);
+      if (opened !== null) {
+        activeFence = opened;
+        keptLines.push(line);
+        continue;
+      }
+      const key = normalizeLineDedupKey(line);
+      if (key.length === 0) {
+        keptLines.push(line);
+        continue;
+      }
+      if (seenFromEarlierBlocks.has(key)) {
+        continue;
+      }
+      keptLines.push(line);
+      seenInThisBlock.push(key);
+    }
+
+    for (let k = 0; k < seenInThisBlock.length; k += 1) {
+      seenFromEarlierBlocks.add(seenInThisBlock[k]!);
+    }
+
+    if (keptLines.some((line) => line.trim().length > 0)) {
+      renderedBlocks.push(keptLines.join("\n"));
+    }
+  }
+
+  return renderedBlocks.join("\n");
+}
+
+function hasExactBlockOutsideFences(baseText: string, blockText: string): boolean {
+  const baseLines = baseText.split("\n");
+  const targetLines = blockText.split("\n");
+  if (targetLines.length === 0 || targetLines.length > baseLines.length) {
+    return false;
+  }
+  let activeFence: FenceState | null = null;
+  for (let i = 0; i <= baseLines.length - targetLines.length; i += 1) {
+    const line = baseLines[i]!;
+    if (activeFence !== null) {
+      if (isFenceClosing(line, activeFence)) {
+        activeFence = null;
+      }
+      continue;
+    }
+    const opened = isFenceOpening(line);
+    if (opened !== null) {
+      activeFence = opened;
+      continue;
+    }
+    let match = true;
+    for (let j = 0; j < targetLines.length; j += 1) {
+      if (baseLines[i + j] !== targetLines[j]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Appends `extraBlock` after `baseText` without altering `baseText`, omitting lines (or the whole
+ * block) already present outside fences in `baseText` (used by host rendering for `Exception:`
+ * per R1.1-3).
+ */
+export function appendBlockIfMissing(baseText: string, extraBlock: string): string {
+  if (extraBlock.trim().length === 0) {
+    return baseText;
+  }
+  if (baseText.trim().length === 0) {
+    return extraBlock;
+  }
+  if (hasExactBlockOutsideFences(baseText, extraBlock)) {
+    return baseText;
+  }
+  return deduplicateAcrossBlocks([baseText, extraBlock]);
+}

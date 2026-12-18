@@ -5678,6 +5678,54 @@ export class SqliteScientistRepository implements ScientistRepository {
     return result;
   }
 
+  getRevisionConditions(revisionIds: readonly string[]): ReadonlyMap<string, string> {
+    const result = new Map<string, string>();
+    if (revisionIds.length === 0) return result;
+    const CHUNK = 500;
+    for (let i = 0; i < revisionIds.length; i += CHUNK) {
+      const slice = revisionIds.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => "?").join(",");
+      const rows = this.db
+        .query(
+          `SELECT revision_id, json_extract(effective_content_json, '$.conditions') AS conditions
+           FROM note_revisions
+           WHERE revision_id IN (${placeholders})`,
+        )
+        .all(...slice) as { revision_id: string; conditions: string | null }[];
+      for (const row of rows) {
+        result.set(row.revision_id, typeof row.conditions === "string" ? row.conditions : "");
+      }
+    }
+    return result;
+  }
+
+  getSupersededTargetRevisionIds(revisionIds: readonly string[]): ReadonlyMap<string, string> {
+    const result = new Map<string, string>();
+    if (revisionIds.length === 0) return result;
+    const CHUNK = 500;
+    for (let i = 0; i < revisionIds.length; i += CHUNK) {
+      const slice = revisionIds.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => "?").join(",");
+      const rows = this.db
+        .query(
+          `SELECT revision_id, superseded_target_revision_id
+           FROM note_revisions
+           WHERE revision_id IN (${placeholders})
+             AND superseded_target_revision_id IS NOT NULL`,
+        )
+        .all(...slice) as { revision_id: string; superseded_target_revision_id: string | null }[];
+      for (const row of rows) {
+        if (
+          typeof row.superseded_target_revision_id === "string" &&
+          row.superseded_target_revision_id.length > 0
+        ) {
+          result.set(row.revision_id, row.superseded_target_revision_id);
+        }
+      }
+    }
+    return result;
+  }
+
   getConsolidationRun(
     projectNamespace: string,
     runId: string,

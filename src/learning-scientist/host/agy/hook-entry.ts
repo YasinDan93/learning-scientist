@@ -41,6 +41,7 @@ export interface AgyHookConfig {
   readonly stateDir: string;
   readonly contextBudgetBytes?: number;
   readonly tagTable?: boolean;
+  readonly textPrefetch?: boolean;
   readonly auditLog?: string;
   readonly storageRoot?: string;
 }
@@ -84,6 +85,8 @@ interface AuditLogEntry {
   readonly skipped: Readonly<Record<string, number>>;
   readonly deliveryId: string | null;
   readonly stdoutBytes: number;
+  readonly textPrefetchCount?: number;
+  readonly textPrefetchBytes?: number;
 }
 
 const MAX_CONFIG_BYTES = 64 * 1024;
@@ -99,6 +102,7 @@ const ALLOWED_CONFIG_KEYS = new Set<string>([
   "stateDir",
   "contextBudgetBytes",
   "tagTable",
+  "textPrefetch",
   "auditLog",
   "storageRoot",
 ]);
@@ -320,6 +324,15 @@ export function loadAgyHookConfig(
       tagTable = parsed.tagTable;
     }
 
+    // C-2: optional textPrefetch.
+    let textPrefetch: boolean | undefined;
+    if (Object.prototype.hasOwnProperty.call(parsed, "textPrefetch")) {
+      if (typeof parsed.textPrefetch !== "boolean") {
+        return configInvalid();
+      }
+      textPrefetch = parsed.textPrefetch;
+    }
+
     // C-2: optional auditLog.
     let auditLog: string | undefined;
     let checkedAudit: { readonly real: string; readonly anchored: string } | null = null;
@@ -390,6 +403,7 @@ export function loadAgyHookConfig(
       stateDir: parsed.stateDir as string,
       ...(contextBudgetBytes !== undefined ? { contextBudgetBytes } : {}),
       ...(tagTable !== undefined ? { tagTable } : {}),
+      ...(textPrefetch !== undefined ? { textPrefetch } : {}),
       ...(auditLog !== undefined ? { auditLog } : {}),
       ...(storageRoot !== undefined ? { storageRoot } : {}),
     };
@@ -469,6 +483,8 @@ export function runAgyHookEntry(input: AgyHookEntryInput): AgyHookEntryResult {
       readonly stdout?: string;
       readonly conversationId?: string | null;
       readonly invocationNum?: number | null;
+      readonly textPrefetchCount?: number;
+      readonly textPrefetchBytes?: number;
     }): AgyHookEntryResult => {
       const stdout = args.stdout ?? QUIET_JSON;
       const receiptReason = args.receiptReason ?? null;
@@ -487,6 +503,12 @@ export function runAgyHookEntry(input: AgyHookEntryInput): AgyHookEntryResult {
         skipped,
         deliveryId,
         stdoutBytes: Buffer.byteLength(stdout, "utf8"),
+        ...(args.textPrefetchCount !== undefined
+          ? {
+              textPrefetchCount: args.textPrefetchCount,
+              textPrefetchBytes: args.textPrefetchBytes ?? 0,
+            }
+          : {}),
       });
       return quietResult(
         args.event,
@@ -547,6 +569,7 @@ export function runAgyHookEntry(input: AgyHookEntryInput): AgyHookEntryResult {
             ? { contextBudgetBytes: config.contextBudgetBytes }
             : {}),
           ...(config.tagTable !== undefined ? { tagTable: config.tagTable } : {}),
+          ...(config.textPrefetch !== undefined ? { textPrefetch: config.textPrefetch } : {}),
           workspaceObservation: input.workspaceObservation,
           now: () => nowMs,
         });
@@ -566,6 +589,12 @@ export function runAgyHookEntry(input: AgyHookEntryInput): AgyHookEntryResult {
           stdout: runtimeRes.stdout,
           conversationId: auditConversationId,
           invocationNum: auditInvocationNum,
+          ...(runtimeRes.textPrefetchCount !== undefined
+            ? {
+                textPrefetchCount: runtimeRes.textPrefetchCount,
+                textPrefetchBytes: runtimeRes.textPrefetchBytes ?? 0,
+              }
+            : {}),
         });
       },
     );

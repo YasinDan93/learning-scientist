@@ -49,7 +49,7 @@ import {
   runTrimCommand,
 } from "./trim.ts";
 
-export const LEARNING_SCIENTIST_VERSION = "0.2.0";
+export const LEARNING_SCIENTIST_VERSION = "0.3.0";
 
 export interface LearningScientistCliInput {
   readonly argv: readonly string[];

@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { normalizeTag } from "./core/content-hash.ts";
 import {
+  deduplicateAcrossBlocks,
+  formatDetailForModel,
+  stripRawEntryMetaMarkers,
+} from "./core/entry-taxonomy.ts";
+import {
   renderSanitizedBodyWithVerifiedWitness,
   sanitizeLegacyWitnessLinesOnly,
   type ProofTier,
@@ -8,9 +13,21 @@ import {
 } from "./core/proof-tiers.ts";
 import {
   buildTagCatalogue,
+  renderTagCatalogueWithShown,
   tagPathEligible,
   type TagCatalogueEntry,
 } from "./core/tag-catalogue.ts";
+import {
+  currentTextPrefetchScope,
+  getInjectionDefaultLevel,
+  rankNotesByBm25,
+  tokenizeForPrefetch,
+  type Bm25Doc,
+  type InjectionDefaultLevel,
+  type PrefetchNoteSource,
+  type TextPrefetchCompileTelemetry,
+  type TextPrefetchConfig,
+} from "./core/text-prefetch.ts";
 import { trustTierPrecedence, type TrustTier } from "./core/trust-tier.ts";
 import {
   CONSOLIDATION_MAX_RELATED_NOTES,
@@ -52,6 +69,7 @@ import {
   type IngestedEventMeta,
   type LocalProbeRecord,
   type NoteKind,
+  type NoteLinkKind,
   type NoteRevisionRecord,
   type NoteValidity,
   type PendingEventRecord,
@@ -128,6 +146,18 @@ export type ReplayRecoveredEventResult =
   | { readonly status: "replayed"; readonly event: PendingEventRecord }
   | { readonly status: "conflict" | "denied" | "revoked" | "unavailable" | "backpressure_overflow"; readonly reason: string };
 
+export interface ExplicitReadRequest {
+  readonly claimKey: string;
+  readonly scope?: DurableScope;
+  readonly level: RecallLevel;
+}
+
+export interface ExplicitReadOutcome {
+  readonly claimKey: string;
+  readonly revisionId: string | null;
+  readonly status: "delivered" | "limited" | "unavailable";
+}
+
 export interface CompileRequest {
   readonly schemaVersion?: number;
   readonly coords: WorkspaceCoordinates;
@@ -141,8 +171,12 @@ export interface CompileRequest {
   readonly tags: readonly string[];
   readonly claimKeys?: readonly string[];
   readonly budgetBytes: number;
-  readonly read?: { readonly claimKey: string; readonly scope?: DurableScope; readonly level: RecallLevel };
+  readonly read?: ExplicitReadRequest;
+  readonly reads?: readonly ExplicitReadRequest[];
+  readonly softOptionalBudgetBytes?: number;
+  readonly softTagTableMaxBytes?: number;
   readonly includeTagCatalogue?: boolean;
+  readonly textPrefetch?: TextPrefetchConfig;
   readonly nowMs?: number;
 }
 
@@ -153,6 +187,9 @@ export interface CompiledNoteSegment {
   readonly kind: NoteKind;
   readonly validity: NoteValidity;
   readonly proofTier?: ProofTier;
+  readonly createdAt?: number;
+  readonly variantOf?: string;
+  readonly conflictsWith?: readonly string[];
   readonly level: RecallLevel;
   readonly text: string;
   readonly exceptionText?: string | null;
@@ -219,10 +256,12 @@ export type CompileResult =
       readonly maskedRevisionIds: readonly string[];
       readonly readStatus?: "delivered" | "limited" | "unavailable";
       readonly readRevisionId?: string | null;
+      readonly readOutcomes?: readonly ExplicitReadOutcome[];
       readonly focusedDecisions: readonly { readonly scope: DurableScope; readonly claimKey: string; readonly revisionId: string }[];
       readonly body: string;
       readonly payload: CompiledPacketPayload;
       readonly tagCatalogue?: readonly TagCatalogueEntry[];
+      readonly textPrefetch?: TextPrefetchCompileTelemetry;
     }
   | {
       readonly status: "mandatory_overflow";
@@ -401,6 +440,12 @@ const SCOPE_PRECEDENCE: Readonly<Record<DurableScope, number>> = {
   team: 1,
 };
 
+const RECALL_LEVEL_RANK: Readonly<Record<RecallLevel, number>> = {
+  cue: 0,
+  summary: 1,
+  detail: 2,
+};
+
 function defaultLevelFromExposure(exposure: RecallLifecycleRecord["exposure"]): RecallLevel | null {
   switch (exposure) {
     case "detail":
@@ -412,6 +457,16 @@ function defaultLevelFromExposure(exposure: RecallLifecycleRecord["exposure"]): 
     case "archived":
       return null;
   }
+}
+
+function capLevelByInjectionDefault(
+  level: RecallLevel | null,
+  cap: InjectionDefaultLevel | null,
+): RecallLevel | null {
+  if (level === null || cap === null) {
+    return level;
+  }
+  return RECALL_LEVEL_RANK[level] > RECALL_LEVEL_RANK[cap] ? cap : level;
 }
 
 function validityBanner(validity: NoteValidity, trustTier?: TrustTier): string | null {
@@ -427,11 +482,188 @@ function validityBanner(validity: NoteValidity, trustTier?: TrustTier): string |
   }
 }
 
+export function formatUtcDateYmd(ms: number): string | null {
+  if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  const t = d.getTime();
+  if (!Number.isFinite(t)) return null;
+  const y = String(d.getUTCFullYear()).padStart(4, "0");
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+const HEX_UPPER = "0123456789ABCDEF";
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+function needsHeaderFieldPercentEncoding(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    code === 0x25 || // %
+    code === 0x2c || // ,
+    code === 0x5b || // [
+    code === 0x5d || // ]
+    code === 0x7c || // |
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x2028 ||
+    code === 0x2029
+  );
+}
+
+export function encodeHeaderFieldValue(value: string): string {
+  let firstSpecial = -1;
+  for (let i = 0; i < value.length; i += 1) {
+    if (needsHeaderFieldPercentEncoding(value.charCodeAt(i))) {
+      firstSpecial = i;
+      break;
+    }
+  }
+  if (firstSpecial === -1) {
+    return value;
+  }
+  let out = value.slice(0, firstSpecial);
+  for (let i = firstSpecial; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (!needsHeaderFieldPercentEncoding(code)) {
+      out += value[i]!;
+      continue;
+    }
+    if (code <= 0x7f) {
+      out += `%${HEX_UPPER[(code >> 4) & 0xf]}${HEX_UPPER[code & 0xf]}`;
+    } else {
+      const bytes = Buffer.from(value[i]!, "utf8");
+      for (let b = 0; b < bytes.length; b += 1) {
+        const byte = bytes[b]!;
+        out += `%${HEX_UPPER[(byte >> 4) & 0xf]}${HEX_UPPER[byte & 0xf]}`;
+      }
+    }
+  }
+  return out;
+}
+
+function parseHexDigit(code: number): number {
+  if (code >= 0x30 && code <= 0x39) return code - 0x30;
+  if (code >= 0x41 && code <= 0x46) return code - 0x41 + 10;
+  if (code >= 0x61 && code <= 0x66) return code - 0x61 + 10;
+  return -1;
+}
+
+export function decodeHeaderFieldValue(value: string): string | null {
+  if (!value.includes("%")) {
+    return value;
+  }
+  let out = "";
+  let i = 0;
+  while (i < value.length) {
+    if (value.charCodeAt(i) !== 0x25) {
+      let nextPct = value.indexOf("%", i);
+      if (nextPct === -1) nextPct = value.length;
+      out += value.slice(i, nextPct);
+      i = nextPct;
+      continue;
+    }
+    const bytes: number[] = [];
+    while (i < value.length && value.charCodeAt(i) === 0x25) {
+      if (i + 2 >= value.length) return null;
+      const hi = parseHexDigit(value.charCodeAt(i + 1));
+      const lo = parseHexDigit(value.charCodeAt(i + 2));
+      if (hi < 0 || lo < 0) return null;
+      bytes.push((hi << 4) | lo);
+      i += 3;
+    }
+    try {
+      out += UTF8_FATAL_DECODER.decode(Uint8Array.from(bytes));
+    } catch {
+      return null;
+    }
+  }
+  return out;
+}
+
+function needsHeaderClaimRevisionRef(claimKey: string): boolean {
+  if (claimKey.startsWith("rev:")) {
+    return true;
+  }
+  for (let i = 0; i < claimKey.length; i += 1) {
+    const code = claimKey.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      code === 0x2c || // ,
+      code === 0x5b || // [
+      code === 0x5d || // ]
+      code === 0x7c || // |
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function formatHeaderClaimRef(claimKey: string, revisionId: string): string {
+  return needsHeaderClaimRevisionRef(claimKey) ? `rev:${revisionId}` : claimKey;
+}
+
+export function formatCompiledNoteSegmentHeader(segment: CompiledNoteSegment): string {
+  const statusTag = segment.dependencyInvalidated
+    ? "stale_requires_inspection"
+    : segment.validity === "disputed" || segment.validity === "proposed" || segment.unresolvedForTurn
+      ? "conditional"
+      : segment.requiresInspectionBeforeAction
+        ? "stale_requires_inspection"
+        : "current";
+  const headerParts = [
+    `status=${statusTag}`,
+    `validity=${segment.validity}`,
+    `level=${segment.level}`,
+    `rev=${segment.revisionId}`,
+    `scope=${encodeHeaderFieldValue(segment.scope)}`,
+    `claim=${formatHeaderClaimRef(segment.claimKey, segment.revisionId)}`,
+  ];
+  if (segment.createdAt !== undefined) {
+    const dateStr = formatUtcDateYmd(segment.createdAt);
+    if (dateStr !== null) headerParts.push(`date=${dateStr}`);
+  }
+  if (segment.mandatory) headerParts.push("mandatory=true");
+  if (segment.pinned) headerParts.push("pinned=true");
+  if (segment.requiresInspectionBeforeAction) headerParts.push("requires_inspection=true");
+  if (segment.invalidationReason) {
+    headerParts.push(`invalidation=${encodeHeaderFieldValue(segment.invalidationReason)}`);
+  }
+  if (segment.sourceRef && segment.level === "detail") {
+    headerParts.push(`evidence=${encodeHeaderFieldValue(segment.sourceRef)}`);
+  }
+  if (segment.disputedByEventIds && segment.disputedByEventIds.length > 0) {
+    headerParts.push(
+      `disputed_by=${segment.disputedByEventIds.map(encodeHeaderFieldValue).join(",")}`,
+    );
+  }
+  if (segment.proofTier !== undefined) {
+    headerParts.push(`proof=${segment.proofTier}`);
+  }
+  if (segment.variantOf) {
+    headerParts.push(`variant_of=${segment.variantOf}`);
+  }
+  if (segment.conflictsWith && segment.conflictsWith.length > 0) {
+    headerParts.push(`conflicts_with=${segment.conflictsWith.join(",")}`);
+  }
+  return `[${headerParts.join(" | ")}]`;
+}
+
+interface SegmentRenderMeta {
+  readonly createdAt?: number;
+  readonly variantOf?: string;
+  readonly conflictsWith?: readonly string[];
+}
+
 function renderFromProjection(
   proj: RevisionProjection,
   lc: RecallLifecycleRecord,
   disputedByEventIds: readonly string[],
   trust: RevisionTrustEvaluation | null,
+  meta?: SegmentRenderMeta,
 ): CompiledNoteSegment {
   const unresolvedFields =
     disputedByEventIds.length > 0
@@ -445,6 +677,13 @@ function renderFromProjection(
     trust && !trust.isLegacyRecord ? trust.effectiveValidity : proj.validity;
   const proofFields =
     trust && !trust.isLegacyRecord ? { proofTier: trust.proofTier } : {};
+  const metaFields = {
+    ...(meta?.createdAt !== undefined ? { createdAt: meta.createdAt } : {}),
+    ...(meta?.variantOf ? { variantOf: meta.variantOf } : {}),
+    ...(meta?.conflictsWith && meta.conflictsWith.length > 0
+      ? { conflictsWith: meta.conflictsWith }
+      : {}),
+  };
 
   const banner = validityBanner(effectiveValidity, proj.trustTier);
   const requiresInspectionBeforeAction =
@@ -455,7 +694,7 @@ function renderFromProjection(
     disputedByEventIds.length > 0;
 
   if (proj.level === "cue") {
-    const safeLabel = sanitizeLegacyWitnessLinesOnly(proj.label);
+    const safeLabel = sanitizeLegacyWitnessLinesOnly(stripRawEntryMetaMarkers(proj.label));
     const labelText = banner ? `${banner} ${safeLabel}` : safeLabel;
     return {
       revisionId: proj.revisionId,
@@ -464,6 +703,7 @@ function renderFromProjection(
       kind: proj.kind,
       validity: effectiveValidity,
       ...proofFields,
+      ...metaFields,
       level: "cue",
       text: labelText,
       mandatory: Boolean(lc.mandatory),
@@ -474,33 +714,51 @@ function renderFromProjection(
     };
   }
 
-  const safeSummary = sanitizeLegacyWitnessLinesOnly(proj.summary ?? "");
-  const safeConditions = sanitizeLegacyWitnessLinesOnly(proj.conditions ?? "");
+  const safeSummary = sanitizeLegacyWitnessLinesOnly(stripRawEntryMetaMarkers(proj.summary ?? ""));
+  const safeConditions = sanitizeLegacyWitnessLinesOnly(stripRawEntryMetaMarkers(proj.conditions ?? ""));
   const summaryLine = banner ? `${banner} ${safeSummary}` : safeSummary;
-  const parts = [summaryLine, safeConditions];
+  const parts: string[] = [summaryLine];
+  if (safeConditions.trim().length > 0) {
+    parts.push(safeConditions);
+  }
   if (
     typeof proj.applicability === "string" &&
     proj.applicability.trim().length > 0 &&
     proj.applicability.trim() !== (proj.conditions ?? "").trim()
   ) {
-    parts.push(`Applicability: ${sanitizeLegacyWitnessLinesOnly(proj.applicability)}`);
+    const safeApp = sanitizeLegacyWitnessLinesOnly(stripRawEntryMetaMarkers(proj.applicability)).trim();
+    if (safeApp.length > 0 && safeApp !== safeConditions.trim()) {
+      parts.push(`Applicability: ${safeApp}`);
+    }
   }
   if (proj.exceptionText) {
-    parts.push(`Exception: ${sanitizeLegacyWitnessLinesOnly(proj.exceptionText)}`);
+    const safeExc = sanitizeLegacyWitnessLinesOnly(stripRawEntryMetaMarkers(proj.exceptionText)).trim();
+    if (safeExc.length > 0) {
+      parts.push(`Exception: ${safeExc}`);
+    }
   }
   if (proj.level === "detail") {
     if (proj.detail) {
-      parts.push(
+      const visibleDetail = formatDetailForModel(proj.detail);
+      const renderedDetailBody =
         trust && !trust.isLegacyRecord
-          ? renderSanitizedBodyWithVerifiedWitness(proj.detail, trust)
-          : sanitizeLegacyWitnessLinesOnly(proj.detail),
-      );
+          ? renderSanitizedBodyWithVerifiedWitness(visibleDetail, trust)
+          : sanitizeLegacyWitnessLinesOnly(visibleDetail);
+      if (renderedDetailBody.trim().length > 0) {
+        parts.push(renderedDetailBody);
+      }
     }
     if (proj.counterexample) {
-      parts.push(`Counterexample: ${sanitizeLegacyWitnessLinesOnly(proj.counterexample)}`);
+      const safeCe = sanitizeLegacyWitnessLinesOnly(stripRawEntryMetaMarkers(proj.counterexample)).trim();
+      if (safeCe.length > 0) {
+        parts.push(`Counterexample: ${safeCe}`);
+      }
     }
     if (proj.nextCheck) {
-      parts.push(`Next check: ${sanitizeLegacyWitnessLinesOnly(proj.nextCheck)}`);
+      const safeNc = sanitizeLegacyWitnessLinesOnly(stripRawEntryMetaMarkers(proj.nextCheck)).trim();
+      if (safeNc.length > 0) {
+        parts.push(`Next check: ${safeNc}`);
+      }
     }
   }
 
@@ -511,8 +769,9 @@ function renderFromProjection(
     kind: proj.kind,
     validity: effectiveValidity,
     ...proofFields,
+    ...metaFields,
     level: proj.level,
-    text: parts.join("\n"),
+    text: deduplicateAcrossBlocks(parts),
     ...(proj.exceptionText ? { exceptionText: proj.exceptionText } : {}),
     ...(proj.provenance ? { sourceRef: proj.provenance.sourceRef } : {}),
     mandatory: Boolean(lc.mandatory),
@@ -521,6 +780,14 @@ function renderFromProjection(
     ...invalidationFields,
     ...unresolvedFields,
   };
+}
+
+function estimateRenderedSegmentBytes(segment: CompiledNoteSegment): number {
+  const headerBytes = Buffer.byteLength(formatCompiledNoteSegmentHeader(segment), "utf8");
+  if (segment.text.trim().length === 0) {
+    return headerBytes;
+  }
+  return headerBytes + 1 + Buffer.byteLength(segment.text, "utf8");
 }
 
 function tokenize(text: string): Set<string> {
@@ -1183,7 +1450,19 @@ export class ScientistKernel {
       }
     }
     const requestClaimKeys = new Set(request.claimKeys ?? []);
-    if (request.read) requestClaimKeys.add(request.read.claimKey);
+    const requestReadRevisionIds = new Set<string>();
+    const recordReadSelector = (rawKey: string): void => {
+      if (rawKey.startsWith("rev:")) {
+        const revId = rawKey.slice(4);
+        if (revId.length > 0) requestReadRevisionIds.add(revId);
+      } else {
+        requestClaimKeys.add(rawKey);
+      }
+    };
+    if (request.read) recordReadSelector(request.read.claimKey);
+    if (request.reads) {
+      for (const r of request.reads) recordReadSelector(r.claimKey);
+    }
     const inputTokens = tokenize(request.input);
 
     const liveConflicts = view.openConflicts
@@ -1206,7 +1485,9 @@ export class ScientistKernel {
 
     const blockingConflicts = liveConflicts.filter((conflict) => {
       if (requestClaimKeys.has(conflict.claimKey)) return true;
+      if (requestReadRevisionIds.has(conflict.baseRevisionId)) return true;
       for (const prop of conflict.proposals) {
+        if (requestReadRevisionIds.has(prop.proposedRevision.revisionId)) return true;
         if (
           prop.proposedRevision.effectiveContent.tags.some((t) => {
             const norm = normalizeTag(t);
@@ -1221,17 +1502,78 @@ export class ScientistKernel {
     });
 
     // 4. Separate mandatory notes from optional candidate notes using structured scope (P1-R2-6).
+    const activePrefetchScope = currentTextPrefetchScope();
+    const textPrefetchCfg: TextPrefetchConfig | undefined =
+      request.textPrefetch !== undefined ? request.textPrefetch : activePrefetchScope?.config;
+
+    const explicitReads: ExplicitReadRequest[] = [];
+    const explicitReadOrder = new Map<string, number>();
+    const pushExplicitRead = (req: ExplicitReadRequest): void => {
+      if (!explicitReadOrder.has(req.claimKey)) {
+        explicitReadOrder.set(req.claimKey, explicitReads.length);
+        explicitReads.push(req);
+      }
+    };
+    if (request.read !== undefined) {
+      pushExplicitRead(request.read);
+    }
+    if (request.reads !== undefined) {
+      for (let i = 0; i < request.reads.length; i += 1) {
+        pushExplicitRead(request.reads[i]!);
+      }
+    }
+    interface MatchedExplicitRequest {
+      readonly order: number;
+      readonly level: RecallLevel;
+    }
+    const matchExplicitReads = (
+      entry: RevisionIndexEntry,
+    ): {
+      readonly primaryOrder: number;
+      readonly level: RecallLevel;
+      readonly matches: readonly MatchedExplicitRequest[];
+    } | null => {
+      const matches: MatchedExplicitRequest[] = [];
+      let bestLevel: RecallLevel | null = null;
+      for (let order = 0; order < explicitReads.length; order += 1) {
+        const req = explicitReads[order]!;
+        if (req.scope !== undefined && req.scope !== entry.scope) continue;
+        const matched = req.claimKey.startsWith("rev:")
+          ? entry.revisionId === req.claimKey.slice(4)
+          : entry.claimKey === req.claimKey;
+        if (!matched) continue;
+        matches.push({ order, level: req.level });
+        if (bestLevel === null || RECALL_LEVEL_RANK[req.level] > RECALL_LEVEL_RANK[bestLevel]) {
+          bestLevel = req.level;
+        }
+      }
+      if (matches.length === 0 || bestLevel === null) return null;
+      return { primaryOrder: matches[0]!.order, level: bestLevel, matches };
+    };
+
     const mandatoryCandidates: {
       readonly entry: RevisionIndexEntry;
       readonly lc: RecallLifecycleRecord;
       readonly explicit: boolean;
+      readonly explicitOrder: number;
+      readonly explicitLevel: RecallLevel | null;
+      readonly explicitMatches: readonly MatchedExplicitRequest[];
     }[] = [];
     const optionalCandidates: {
       readonly entry: RevisionIndexEntry;
       readonly lc: RecallLifecycleRecord;
       readonly explicit: boolean;
+      readonly explicitOrder: number;
+      readonly explicitLevel: RecallLevel | null;
+      readonly explicitMatches: readonly MatchedExplicitRequest[];
       readonly disputed: boolean;
       readonly tagMatches: number;
+      readonly textScore: number;
+      readonly isTextOnly: boolean;
+    }[] = [];
+    const textPrefetchPool: {
+      readonly entry: RevisionIndexEntry;
+      readonly lc: RecallLifecycleRecord;
     }[] = [];
     const catalogueSources: RevisionIndexEntry[] = [];
 
@@ -1242,10 +1584,11 @@ export class ScientistKernel {
       if (request.includeTagCatalogue === true && eligibleForTagPath) {
         catalogueSources.push(entry);
       }
-      const explicit =
-        request.read !== undefined &&
-        request.read.claimKey === entry.claimKey &&
-        (request.read.scope === undefined || request.read.scope === entry.scope);
+      const matchedExplicit = matchExplicitReads(entry);
+      const explicit = matchedExplicit !== null;
+      const explicitOrder = matchedExplicit !== null ? matchedExplicit.primaryOrder : Number.POSITIVE_INFINITY;
+      const explicitLevel = matchedExplicit !== null ? matchedExplicit.level : null;
+      const explicitMatches = matchedExplicit !== null ? matchedExplicit.matches : [];
       let tagMatches = 0;
       if (requestTags.size > 0) {
         for (const rawTag of entry.tags) {
@@ -1267,22 +1610,148 @@ export class ScientistKernel {
           explicit ||
           (eligibleForTagPath && (tagMatches > 0 || claimKeyMatched))
         ) {
-          mandatoryCandidates.push({ entry, lc, explicit });
+          mandatoryCandidates.push({
+            entry,
+            lc,
+            explicit,
+            explicitOrder,
+            explicitLevel,
+            explicitMatches,
+          });
         }
         continue;
       }
 
       if (explicit || (eligibleForTagPath && (disputed || tagMatches > 0 || claimKeyMatched || lc.pinned))) {
-        optionalCandidates.push({ entry, lc, explicit, disputed, tagMatches });
+        optionalCandidates.push({
+          entry,
+          lc,
+          explicit,
+          explicitOrder,
+          explicitLevel,
+          explicitMatches,
+          disputed,
+          tagMatches,
+          textScore: 0,
+          isTextOnly: false,
+        });
+      } else if (
+        textPrefetchCfg !== undefined &&
+        eligibleForTagPath &&
+        defaultLevelFromExposure(lc.exposure) !== null
+      ) {
+        textPrefetchPool.push({ entry, lc });
+      }
+    }
+
+    const prefetchMaxNotes =
+      textPrefetchCfg !== undefined && Number.isFinite(textPrefetchCfg.maxNotes)
+        ? Math.max(0, Math.floor(textPrefetchCfg.maxNotes))
+        : 0;
+    const prefetchMaxBytes =
+      textPrefetchCfg !== undefined && Number.isFinite(textPrefetchCfg.maxBytes)
+        ? Math.max(0, Math.floor(textPrefetchCfg.maxBytes))
+        : 0;
+    const prefetchMinRelativeScore =
+      textPrefetchCfg !== undefined && Number.isFinite(textPrefetchCfg.minRelativeScore)
+        ? Math.max(0, textPrefetchCfg.minRelativeScore)
+        : 0;
+
+    let prefetchQueryTokenSet: Set<string> | null = null;
+    if (textPrefetchCfg !== undefined) {
+      const qToks = tokenizeForPrefetch(request.input);
+      if (qToks.length > 0) {
+        prefetchQueryTokenSet = new Set(qToks);
+      }
+      if (
+        prefetchQueryTokenSet !== null &&
+        prefetchMaxNotes > 0 &&
+        prefetchMaxBytes > 0 &&
+        textPrefetchPool.length > 0
+      ) {
+        // Only fetch summaries for notes whose exposure allows summary ("summary" | "detail").
+        // Notes at "cue" exposure MUST be scored strictly on tags + label without reading summary.
+        const summaryIdsForPrefetch: string[] = [];
+        for (let i = 0; i < textPrefetchPool.length; i += 1) {
+          const item = textPrefetchPool[i]!;
+          if (item.lc.exposure === "summary" || item.lc.exposure === "detail") {
+            summaryIdsForPrefetch.push(item.entry.revisionId);
+          }
+        }
+        const summariesById =
+          summaryIdsForPrefetch.length > 0
+            ? this.repository.getRevisionSummaries(summaryIdsForPrefetch)
+            : new Map<string, string>();
+        const conditionsById =
+          summaryIdsForPrefetch.length > 0 && this.repository.getRevisionConditions
+            ? this.repository.getRevisionConditions(summaryIdsForPrefetch)
+            : new Map<string, string>();
+
+        const poolByClaimKey = new Map<
+          string,
+          { readonly entry: RevisionIndexEntry; readonly lc: RecallLifecycleRecord }
+        >();
+        const bm25Docs: Bm25Doc[] = [];
+        for (let i = 0; i < textPrefetchPool.length; i += 1) {
+          const item = textPrefetchPool[i]!;
+          poolByClaimKey.set(item.entry.claimKey, item);
+          const tagText = item.entry.tags.join(" ");
+          let docText: string;
+          if (item.lc.exposure === "cue") {
+            docText = `${tagText} ${item.entry.label}`;
+          } else {
+            const summary = summariesById.get(item.entry.revisionId) ?? "";
+            const labelPart =
+              item.entry.label.length > 0 && !summary.includes(item.entry.label)
+                ? item.entry.label
+                : "";
+            const appPart = item.entry.applicability ?? "";
+            const rawCond = conditionsById.get(item.entry.revisionId) ?? "";
+            const condPart =
+              rawCond.trim().length > 0 && rawCond.trim() !== appPart.trim() ? rawCond : "";
+            docText = `${tagText} ${labelPart} ${summary} ${appPart} ${condPart}`;
+          }
+          bm25Docs.push({ id: item.entry.claimKey, text: docText });
+        }
+
+        const ranked = rankNotesByBm25(request.input, bm25Docs);
+        if (ranked.length > 0) {
+          const topScore = ranked[0]!.score;
+          const threshold = topScore * prefetchMinRelativeScore;
+          let addedToCandidates = 0;
+          for (let i = 0; i < ranked.length && addedToCandidates < prefetchMaxNotes; i += 1) {
+            const hit = ranked[i]!;
+            if (hit.score < threshold) {
+              break;
+            }
+            const matched = poolByClaimKey.get(hit.id);
+            if (!matched) continue;
+            optionalCandidates.push({
+              entry: matched.entry,
+              lc: matched.lc,
+              explicit: false,
+              explicitOrder: Number.POSITIVE_INFINITY,
+              explicitLevel: null,
+              explicitMatches: [],
+              disputed: false,
+              tagMatches: 0,
+              textScore: hit.score,
+              isTextOnly: true,
+            });
+            addedToCandidates += 1;
+          }
+        }
       }
     }
 
     optionalCandidates.sort(
       (a, b) =>
         Number(b.explicit) - Number(a.explicit) ||
+        (a.explicit && b.explicit ? a.explicitOrder - b.explicitOrder : 0) ||
         Number(b.disputed) - Number(a.disputed) ||
         Number(Boolean(b.lc.pinned)) - Number(Boolean(a.lc.pinned)) ||
         b.tagMatches - a.tagMatches ||
+        b.textScore - a.textScore ||
         (a.entry.claimKey < b.entry.claimKey ? -1 : a.entry.claimKey > b.entry.claimKey ? 1 : 0),
     );
 
@@ -1291,14 +1760,45 @@ export class ScientistKernel {
     );
 
     const levelCascade: readonly RecallLevel[] = ["detail", "summary", "cue"];
-    let readStatus: "delivered" | "limited" | "unavailable" = "unavailable";
-    let readRevisionId: string | null = null;
+    const injectionDefaultCap = getInjectionDefaultLevel();
+    const explicitOutcomes: {
+      readonly claimKey: string;
+      revisionId: string | null;
+      status: "delivered" | "limited" | "unavailable";
+    }[] = explicitReads.map((req) => ({
+      claimKey: req.claimKey,
+      revisionId: null,
+      status: "unavailable",
+    }));
+    const recordExplicitOutcome = (
+      order: number,
+      status: "delivered" | "limited",
+      revisionId: string | null,
+    ): void => {
+      const slot = explicitOutcomes[order];
+      if (!slot) return;
+      if (slot.status === "delivered") return;
+      if (status === "delivered") {
+        slot.status = "delivered";
+        slot.revisionId = revisionId;
+      } else if (slot.status === "unavailable") {
+        slot.status = "limited";
+        slot.revisionId = revisionId;
+      } else if (slot.revisionId === null && revisionId !== null) {
+        slot.revisionId = revisionId;
+      }
+    };
 
     // Lazy projection & Phase 1b trust cache per compile invocation.
     // Strictly separates metadata-only checks (cue/summary: zero body/full-evidence reads per N01)
     // from detail checks (where detail body is already authorized and loaded).
     const trustCache = new Map<string, RevisionTrustEvaluation | null>();
-    const hydrate = (entry: RevisionIndexEntry, lc: RecallLifecycleRecord, level: RecallLevel): CompiledNoteSegment | null => {
+    const hydrate = (
+      entry: RevisionIndexEntry,
+      lc: RecallLifecycleRecord,
+      level: RecallLevel,
+      relationMeta?: { readonly variantOf?: string; readonly conflictsWith?: readonly string[] },
+    ): CompiledNoteSegment | null => {
       const proj = this.repository.getRevisionProjection(entry.revisionId, level, nowMs, deliveryContext);
       if (!proj) return null;
       let trust: RevisionTrustEvaluation | null = null;
@@ -1315,35 +1815,664 @@ export class ScientistKernel {
           trustCache.set(cacheKey, trust);
         }
       }
-      return renderFromProjection(proj, lc, disputedByRevision.get(entry.revisionId) ?? [], trust);
+      return renderFromProjection(proj, lc, disputedByRevision.get(entry.revisionId) ?? [], trust, {
+        createdAt: entry.createdAt,
+        ...(relationMeta?.variantOf ? { variantOf: relationMeta.variantOf } : {}),
+        ...(relationMeta?.conflictsWith ? { conflictsWith: relationMeta.conflictsWith } : {}),
+      });
     };
 
-    // Hydrate mandatory notes at their baseline level first; if one is explicitly read (e.g. detail), upgrade it under budget!
+    // R1.3-2: One-tree link folding, ordering, and relation annotations at kernel packing time.
+    const explicitOptionalByOrder = new Map<number, (typeof optionalCandidates)[number][]>();
+    const rawNonExplicitOptional: (typeof optionalCandidates)[number][] = [];
+    for (const candidate of optionalCandidates) {
+      if (candidate.explicit) {
+        const list = explicitOptionalByOrder.get(candidate.explicitOrder) ?? [];
+        list.push(candidate);
+        explicitOptionalByOrder.set(candidate.explicitOrder, list);
+      } else {
+        rawNonExplicitOptional.push(candidate);
+      }
+    }
+
+    const orderedExplicitOptional: (typeof optionalCandidates)[number][] = [];
+    for (let order = 0; order < explicitReads.length; order += 1) {
+      const list = explicitOptionalByOrder.get(order);
+      if (list) {
+        for (const cand of list) orderedExplicitOptional.push(cand);
+      }
+    }
+
+    interface TreeNodeInfo {
+      readonly entry: RevisionIndexEntry;
+      readonly lc: RecallLifecycleRecord;
+      readonly mandatory: boolean;
+      readonly explicit: boolean;
+      readonly baseRank: number;
+    }
+
+    const allNodesByRevId = new Map<string, TreeNodeInfo>();
+    let nextBaseRank = 0;
+    for (const cand of mandatoryCandidates) {
+      if (!allNodesByRevId.has(cand.entry.revisionId)) {
+        allNodesByRevId.set(cand.entry.revisionId, {
+          entry: cand.entry,
+          lc: cand.lc,
+          mandatory: true,
+          explicit: cand.explicit,
+          baseRank: nextBaseRank,
+        });
+        nextBaseRank += 1;
+      }
+    }
+    for (const cand of orderedExplicitOptional) {
+      if (!allNodesByRevId.has(cand.entry.revisionId)) {
+        allNodesByRevId.set(cand.entry.revisionId, {
+          entry: cand.entry,
+          lc: cand.lc,
+          mandatory: false,
+          explicit: true,
+          baseRank: nextBaseRank,
+        });
+        nextBaseRank += 1;
+      }
+    }
+    for (const cand of rawNonExplicitOptional) {
+      if (!allNodesByRevId.has(cand.entry.revisionId)) {
+        allNodesByRevId.set(cand.entry.revisionId, {
+          entry: cand.entry,
+          lc: cand.lc,
+          mandatory: false,
+          explicit: false,
+          baseRank: nextBaseRank,
+        });
+        nextBaseRank += 1;
+      }
+    }
+
+    const allCandidateRevIds = [...allNodesByRevId.keys()];
+    const supersededTargetOf = new Map<string, string>();
+    if (allCandidateRevIds.length > 0 && this.repository.getSupersededTargetRevisionIds) {
+      const queried = new Set<string>(allCandidateRevIds);
+      let frontier = allCandidateRevIds;
+      for (let depth = 0; depth < 32 && frontier.length > 0; depth += 1) {
+        const found = this.repository.getSupersededTargetRevisionIds(frontier);
+        const nextFrontier: string[] = [];
+        for (const [revId, targetId] of found.entries()) {
+          supersededTargetOf.set(revId, targetId);
+          if (!queried.has(targetId)) {
+            queried.add(targetId);
+            nextFrontier.push(targetId);
+          }
+        }
+        frontier = nextFrontier;
+      }
+    }
+
+    const ownedSourceIdsByRevId = new Map<string, readonly string[]>();
+    const allOwnedSourceIdSet = new Set<string>();
+    for (const revId of allCandidateRevIds) {
+      const chain: string[] = [];
+      const visited = new Set<string>();
+      let cursor: string | undefined = revId;
+      for (let depth = 0; depth <= 32 && cursor !== undefined && !visited.has(cursor); depth += 1) {
+        visited.add(cursor);
+        chain.push(cursor);
+        allOwnedSourceIdSet.add(cursor);
+        cursor = supersededTargetOf.get(cursor);
+      }
+      ownedSourceIdsByRevId.set(revId, chain);
+    }
+
+    interface EffectiveNoteLink {
+      readonly sourceRevId: string;
+      readonly targetRevId: string;
+      readonly kind: NoteLinkKind;
+    }
+
+    const effectiveLinks: EffectiveNoteLink[] = [];
+    if (allOwnedSourceIdSet.size > 0) {
+      const rawLinksBySource = this.repository.listLinksBySourceRevisions([...allOwnedSourceIdSet]);
+      if (rawLinksBySource.size > 0) {
+        const seenLinkKey = new Set<string>();
+        for (const sourceRevId of allCandidateRevIds) {
+          const ownedIds = ownedSourceIdsByRevId.get(sourceRevId) ?? [sourceRevId];
+          for (const ownedId of ownedIds) {
+            const links = rawLinksBySource.get(ownedId);
+            if (!links) continue;
+            for (const link of links) {
+              const targetRevId = link.targetRevisionId;
+              if (targetRevId === sourceRevId || !allNodesByRevId.has(targetRevId)) {
+                continue;
+              }
+              const dedupKey = `${sourceRevId}\u0000${targetRevId}\u0000${link.kind}`;
+              if (!seenLinkKey.has(dedupKey)) {
+                seenLinkKey.add(dedupKey);
+                effectiveLinks.push({ sourceRevId, targetRevId, kind: link.kind });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const isConfirmedForLinks = (revId: string): boolean => {
+      const node = allNodesByRevId.get(revId);
+      if (!node) return false;
+      if (node.lc.dependencyInvalidated) {
+        return false;
+      }
+      if (node.entry.trustTier !== "confirmed" || node.entry.validity !== "supported_in_context") {
+        return false;
+      }
+      if ((disputedByRevision.get(revId)?.length ?? 0) > 0) {
+        return false;
+      }
+      if (node.entry.hasEntryMeta) {
+        const cacheKey = `${revId}\u0000meta`;
+        let trust: RevisionTrustEvaluation | null;
+        if (trustCache.has(cacheKey)) {
+          trust = trustCache.get(cacheKey) ?? null;
+        } else {
+          trust =
+            this.repository.evaluateRevisionTrust?.(revId, view.coords, nowMs, {
+              includeDetailBody: false,
+            }) ?? null;
+          trustCache.set(cacheKey, trust);
+        }
+        if (trust && !trust.isLegacyRecord && trust.effectiveValidity !== "supported_in_context") {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const foldedRevIds = new Set<string>();
+    const directFoldTargets = new Map<string, string[]>();
+    const foldedBySources = new Map<string, string[]>();
+    const variantParentByRevId = new Map<string, string>();
+    const fallbackVariantParentsByRevId = new Map<string, string[]>();
+    const allConflictNeighborsByRevId = new Map<string, Set<string>>();
+    const rawNonExplicitByRevId = new Map<string, (typeof optionalCandidates)[number]>();
+    for (const cand of rawNonExplicitOptional) {
+      rawNonExplicitByRevId.set(cand.entry.revisionId, cand);
+    }
+    let nonExplicitOptionalCandidates: (typeof optionalCandidates)[number][] = rawNonExplicitOptional;
+
+    if (effectiveLinks.length > 0) {
+      const confirmedCache = new Map<string, boolean>();
+      const isConfirmed = (revId: string): boolean => {
+        const cached = confirmedCache.get(revId);
+        if (cached !== undefined) return cached;
+        const val = isConfirmedForLinks(revId);
+        confirmedCache.set(revId, val);
+        return val;
+      };
+
+      const effectiveRank = new Map<string, number>();
+      for (const [revId, node] of allNodesByRevId.entries()) {
+        effectiveRank.set(revId, node.baseRank);
+      }
+      const compareNodes = (a: string, b: string): number => {
+        const rankDiff = (effectiveRank.get(a) ?? 0) - (effectiveRank.get(b) ?? 0);
+        if (rankDiff !== 0) return rankDiff;
+        return (allNodesByRevId.get(a)?.baseRank ?? 0) - (allNodesByRevId.get(b)?.baseRank ?? 0);
+      };
+
+      // Step 1: Confirmed supersedes / merged_from folding (cycle-safe; never folds mandatory or explicit).
+      const foldOut = new Map<string, string[]>();
+      const foldOutSeen = new Map<string, Set<string>>();
+      for (const link of effectiveLinks) {
+        if (
+          (link.kind === "supersedes" || link.kind === "merged_from") &&
+          isConfirmed(link.sourceRevId)
+        ) {
+          let seenSet = foldOutSeen.get(link.sourceRevId);
+          if (!seenSet) {
+            seenSet = new Set<string>();
+            foldOutSeen.set(link.sourceRevId, seenSet);
+          }
+          if (!seenSet.has(link.targetRevId)) {
+            seenSet.add(link.targetRevId);
+            const list = foldOut.get(link.sourceRevId) ?? [];
+            list.push(link.targetRevId);
+            foldOut.set(link.sourceRevId, list);
+          }
+        }
+      }
+
+      const inFoldCycle = new Set<string>();
+      for (const startId of foldOut.keys()) {
+        const queue: string[] = [...(foldOut.get(startId) ?? [])];
+        const seen = new Set<string>();
+        while (queue.length > 0) {
+          const curr = queue.shift()!;
+          if (curr === startId) {
+            inFoldCycle.add(startId);
+            break;
+          }
+          if (seen.has(curr)) continue;
+          seen.add(curr);
+          const nexts = foldOut.get(curr);
+          if (nexts) {
+            for (const nxt of nexts) {
+              if (!seen.has(nxt)) queue.push(nxt);
+            }
+          }
+        }
+      }
+
+      for (const [sourceRevId, targets] of foldOut.entries()) {
+        for (const targetRevId of targets) {
+          if (inFoldCycle.has(targetRevId)) continue;
+          const targetNode = allNodesByRevId.get(targetRevId);
+          if (!targetNode || targetNode.mandatory || targetNode.explicit) continue;
+          foldedRevIds.add(targetRevId);
+          const dTargets = directFoldTargets.get(sourceRevId) ?? [];
+          dTargets.push(targetRevId);
+          directFoldTargets.set(sourceRevId, dTargets);
+          const fSources = foldedBySources.get(targetRevId) ?? [];
+          fSources.push(sourceRevId);
+          foldedBySources.set(targetRevId, fSources);
+        }
+      }
+
+      // Inherit best rank upward along non-cycle fold edges (including multi-hop chains A -> B -> C).
+      for (let pass = 0; pass < allCandidateRevIds.length; pass += 1) {
+        let changed = false;
+        for (const [sourceRevId, targets] of foldOut.entries()) {
+          let curRank = effectiveRank.get(sourceRevId)!;
+          for (const targetRevId of targets) {
+            if (!foldedRevIds.has(targetRevId)) continue;
+            const targetRank = effectiveRank.get(targetRevId)!;
+            if (targetRank < curRank) {
+              curRank = targetRank;
+              effectiveRank.set(sourceRevId, curRank);
+              changed = true;
+            }
+          }
+        }
+        if (!changed) break;
+      }
+
+      // Step 2: Confirmed derived_from rank inheritance (surviving pairs).
+      const confirmedDerivedLinks = effectiveLinks.filter(
+        (l) =>
+          l.kind === "derived_from" &&
+          !foldedRevIds.has(l.sourceRevId) &&
+          !foldedRevIds.has(l.targetRevId) &&
+          isConfirmed(l.sourceRevId),
+      );
+      for (let pass = 0; pass < allCandidateRevIds.length; pass += 1) {
+        let changed = false;
+        for (const l of confirmedDerivedLinks) {
+          const srcRank = effectiveRank.get(l.sourceRevId)!;
+          const tgtRank = effectiveRank.get(l.targetRevId)!;
+          if (tgtRank < srcRank) {
+            effectiveRank.set(l.sourceRevId, tgtRank);
+            changed = true;
+          }
+        }
+        if (!changed) break;
+      }
+
+      for (const targets of directFoldTargets.values()) {
+        targets.sort(compareNodes);
+      }
+
+      // Step 3: Collect candidate variant attachments (confirmed derived_from + unconfirmed links).
+      const candidateAttachments: { readonly parentRevId: string; readonly childRevId: string }[] = [];
+      for (const l of confirmedDerivedLinks) {
+        candidateAttachments.push({ parentRevId: l.sourceRevId, childRevId: l.targetRevId });
+      }
+      const unconfirmedTargetsBySource = new Map<string, Set<string>>();
+      const fallbackVariantSets = new Map<string, Set<string>>();
+      const addFallbackVariantParent = (childRevId: string, parentRevId: string): void => {
+        if (childRevId === parentRevId) return;
+        let set = fallbackVariantSets.get(childRevId);
+        if (!set) {
+          set = new Set<string>();
+          fallbackVariantSets.set(childRevId, set);
+        }
+        set.add(parentRevId);
+      };
+      for (const l of effectiveLinks) {
+        if (l.kind === "derived_from" && isConfirmed(l.sourceRevId)) {
+          if (foldedRevIds.has(l.sourceRevId) || foldedRevIds.has(l.targetRevId)) {
+            addFallbackVariantParent(l.targetRevId, l.sourceRevId);
+          }
+        } else if (
+          (l.kind === "supersedes" || l.kind === "merged_from" || l.kind === "derived_from") &&
+          !isConfirmed(l.sourceRevId)
+        ) {
+          if (!foldedRevIds.has(l.sourceRevId) && !foldedRevIds.has(l.targetRevId)) {
+            const set = unconfirmedTargetsBySource.get(l.sourceRevId) ?? new Set<string>();
+            set.add(l.targetRevId);
+            unconfirmedTargetsBySource.set(l.sourceRevId, set);
+          } else {
+            addFallbackVariantParent(l.sourceRevId, l.targetRevId);
+          }
+        }
+      }
+      for (const [sourceRevId, targetSet] of unconfirmedTargetsBySource.entries()) {
+        const sortedTargets = [...targetSet].sort(compareNodes);
+        if (sortedTargets.length > 0) {
+          candidateAttachments.push({ parentRevId: sortedTargets[0]!, childRevId: sourceRevId });
+          for (let i = 1; i < sortedTargets.length; i += 1) {
+            addFallbackVariantParent(sourceRevId, sortedTargets[i]!);
+          }
+        }
+      }
+      for (const [childRevId, parentSet] of fallbackVariantSets.entries()) {
+        fallbackVariantParentsByRevId.set(childRevId, [...parentSet].sort(compareNodes));
+      }
+
+      const isMovable = (revId: string): boolean => {
+        const node = allNodesByRevId.get(revId);
+        return node !== undefined && !node.mandatory && !node.explicit;
+      };
+      const parentOf = new Map<string, string>();
+      const movableVariantParentByRevId = new Map<string, string>();
+      const wouldCreateTreeCycle = (parentRevId: string, childRevId: string): boolean => {
+        let cursor: string | undefined = parentRevId;
+        const seen = new Set<string>();
+        while (cursor !== undefined && !seen.has(cursor)) {
+          if (cursor === childRevId) return true;
+          seen.add(cursor);
+          cursor = parentOf.get(cursor);
+        }
+        return false;
+      };
+      const wouldCreateVariantCycle = (parentRevId: string, childRevId: string): boolean => {
+        let cursor: string | undefined = parentRevId;
+        const seen = new Set<string>();
+        while (cursor !== undefined && !seen.has(cursor)) {
+          if (cursor === childRevId) return true;
+          seen.add(cursor);
+          cursor = variantParentByRevId.get(cursor);
+        }
+        return false;
+      };
+
+      candidateAttachments.sort(
+        (a, b) =>
+          compareNodes(a.parentRevId, b.parentRevId) ||
+          compareNodes(a.childRevId, b.childRevId),
+      );
+      for (const att of candidateAttachments) {
+        if (variantParentByRevId.has(att.childRevId)) continue;
+        if (wouldCreateVariantCycle(att.parentRevId, att.childRevId)) continue;
+        if (isMovable(att.childRevId)) {
+          if (wouldCreateTreeCycle(att.parentRevId, att.childRevId)) continue;
+          variantParentByRevId.set(att.childRevId, att.parentRevId);
+          movableVariantParentByRevId.set(att.childRevId, att.parentRevId);
+          parentOf.set(att.childRevId, att.parentRevId);
+        } else {
+          variantParentByRevId.set(att.childRevId, att.parentRevId);
+        }
+      }
+
+      // Step 4: conflicts_with adjacency pairs (surviving pairs for layout) and full undirected conflict set.
+      const conflictPairs: { readonly firstRevId: string; readonly secondRevId: string }[] = [];
+      const seenConflictPair = new Set<string>();
+      for (const l of effectiveLinks) {
+        if (l.kind === "conflicts_with") {
+          let srcSet = allConflictNeighborsByRevId.get(l.sourceRevId);
+          if (!srcSet) {
+            srcSet = new Set<string>();
+            allConflictNeighborsByRevId.set(l.sourceRevId, srcSet);
+          }
+          srcSet.add(l.targetRevId);
+          let tgtSet = allConflictNeighborsByRevId.get(l.targetRevId);
+          if (!tgtSet) {
+            tgtSet = new Set<string>();
+            allConflictNeighborsByRevId.set(l.targetRevId, tgtSet);
+          }
+          tgtSet.add(l.sourceRevId);
+
+          if (!foldedRevIds.has(l.sourceRevId) && !foldedRevIds.has(l.targetRevId)) {
+            const [firstRevId, secondRevId] =
+              compareNodes(l.sourceRevId, l.targetRevId) <= 0
+                ? [l.sourceRevId, l.targetRevId]
+                : [l.targetRevId, l.sourceRevId];
+            const pairKey = `${firstRevId}\u0000${secondRevId}`;
+            if (!seenConflictPair.has(pairKey)) {
+              seenConflictPair.add(pairKey);
+              conflictPairs.push({ firstRevId, secondRevId });
+            }
+          }
+        }
+      }
+      conflictPairs.sort(
+        (a, b) =>
+          compareNodes(a.firstRevId, b.firstRevId) ||
+          compareNodes(a.secondRevId, b.secondRevId),
+      );
+
+      const conflictTreeParentByRevId = new Map<string, string>();
+      for (const pair of conflictPairs) {
+        if (!isMovable(pair.secondRevId)) continue;
+        if (parentOf.has(pair.secondRevId)) continue;
+        if (wouldCreateTreeCycle(pair.firstRevId, pair.secondRevId)) continue;
+        conflictTreeParentByRevId.set(pair.secondRevId, pair.firstRevId);
+        parentOf.set(pair.secondRevId, pair.firstRevId);
+      }
+
+      // Step 5: Build DFS pre-order for surviving non-explicit optional candidates.
+      const nonExplicitByRevId = new Map<string, (typeof optionalCandidates)[number]>();
+      for (const cand of rawNonExplicitOptional) {
+        if (!foldedRevIds.has(cand.entry.revisionId)) {
+          nonExplicitByRevId.set(cand.entry.revisionId, cand);
+        }
+      }
+
+      const conflictChildrenOf = new Map<string, string[]>();
+      const variantChildrenOf = new Map<string, string[]>();
+      for (const [childRevId, pRevId] of conflictTreeParentByRevId.entries()) {
+        const list = conflictChildrenOf.get(pRevId) ?? [];
+        list.push(childRevId);
+        conflictChildrenOf.set(pRevId, list);
+      }
+      for (const [childRevId, pRevId] of movableVariantParentByRevId.entries()) {
+        const list = variantChildrenOf.get(pRevId) ?? [];
+        list.push(childRevId);
+        variantChildrenOf.set(pRevId, list);
+      }
+      for (const list of conflictChildrenOf.values()) list.sort(compareNodes);
+      for (const list of variantChildrenOf.values()) list.sort(compareNodes);
+
+      const emitted = new Set<string>();
+      const orderedNonExplicit: (typeof optionalCandidates)[number][] = [];
+      const emitSubtree = (revId: string): void => {
+        if (emitted.has(revId)) return;
+        emitted.add(revId);
+        const cand = nonExplicitByRevId.get(revId);
+        if (cand !== undefined) {
+          orderedNonExplicit.push(cand);
+        }
+        const cChildren = conflictChildrenOf.get(revId);
+        if (cChildren) {
+          for (const ch of cChildren) emitSubtree(ch);
+        }
+        const vChildren = variantChildrenOf.get(revId);
+        if (vChildren) {
+          for (const ch of vChildren) emitSubtree(ch);
+        }
+      };
+
+      // Emit children attached to mandatory or explicit anchors first, then root non-explicit trees.
+      for (const cand of mandatoryCandidates) {
+        const revId = cand.entry.revisionId;
+        for (const ch of conflictChildrenOf.get(revId) ?? []) emitSubtree(ch);
+        for (const ch of variantChildrenOf.get(revId) ?? []) emitSubtree(ch);
+      }
+      for (const cand of orderedExplicitOptional) {
+        const revId = cand.entry.revisionId;
+        for (const ch of conflictChildrenOf.get(revId) ?? []) emitSubtree(ch);
+        for (const ch of variantChildrenOf.get(revId) ?? []) emitSubtree(ch);
+      }
+
+      const rootNonExplicitIds = [...nonExplicitByRevId.keys()]
+        .filter((revId) => !parentOf.has(revId))
+        .sort(compareNodes);
+      for (const rootId of rootNonExplicitIds) {
+        emitSubtree(rootId);
+      }
+      for (const revId of [...nonExplicitByRevId.keys()].sort(compareNodes)) {
+        emitSubtree(revId);
+      }
+      nonExplicitOptionalCandidates = orderedNonExplicit;
+    }
+
+    const placedRevIds = new Set<string>();
+    const placedOrder = new Map<string, number>();
+    const placedVariantParentRevId = new Map<string, string>();
+    let nextPlacedOrder = 0;
+    const markPlaced = (revId: string): void => {
+      if (!placedRevIds.has(revId)) {
+        placedRevIds.add(revId);
+        placedOrder.set(revId, nextPlacedOrder);
+        nextPlacedOrder += 1;
+      }
+    };
+
+    const resolveVariantParentRevId = (
+      revId: string,
+      activeVariantParents?: ReadonlyMap<string, string>,
+    ): string | undefined => {
+      const createsActiveCycle = (pRevId: string): boolean => {
+        if (!activeVariantParents) return false;
+        let cur: string | undefined = pRevId;
+        const seen = new Set<string>();
+        while (cur !== undefined && !seen.has(cur)) {
+          if (cur === revId) return true;
+          seen.add(cur);
+          cur = activeVariantParents.get(cur);
+        }
+        return false;
+      };
+      const primary = variantParentByRevId.get(revId);
+      if (primary !== undefined && placedRevIds.has(primary) && !createsActiveCycle(primary)) {
+        return primary;
+      }
+      const fallbacks = fallbackVariantParentsByRevId.get(revId);
+      if (fallbacks) {
+        for (const pRevId of fallbacks) {
+          if (placedRevIds.has(pRevId) && !createsActiveCycle(pRevId)) {
+            return pRevId;
+          }
+        }
+      }
+      return undefined;
+    };
+
+    const relationMetaFor = (
+      revId: string,
+      options?: { readonly deferVariantOf?: boolean },
+    ): {
+      readonly variantOf?: string;
+      readonly variantParentRevId?: string;
+      readonly conflictsWith?: readonly string[];
+    } => {
+      let variantOf: string | undefined;
+      let variantParentRevId: string | undefined;
+      if (!options?.deferVariantOf) {
+        const vpRevId = resolveVariantParentRevId(revId, placedVariantParentRevId);
+        if (vpRevId !== undefined) {
+          const claimKey = allNodesByRevId.get(vpRevId)?.entry.claimKey;
+          if (claimKey) {
+            variantOf = formatHeaderClaimRef(claimKey, vpRevId);
+            variantParentRevId = vpRevId;
+          }
+        }
+      }
+      const neighborSet = allConflictNeighborsByRevId.get(revId);
+      let conflictsWith: string[] | undefined;
+      if (neighborSet && neighborSet.size > 0) {
+        const earlierPlaced: { readonly order: number; readonly ref: string }[] = [];
+        for (const partnerRevId of neighborSet) {
+          const pOrder = placedOrder.get(partnerRevId);
+          if (pOrder !== undefined) {
+            const claimKey = allNodesByRevId.get(partnerRevId)?.entry.claimKey;
+            if (claimKey) {
+              earlierPlaced.push({
+                order: pOrder,
+                ref: formatHeaderClaimRef(claimKey, partnerRevId),
+              });
+            }
+          }
+        }
+        if (earlierPlaced.length > 0) {
+          earlierPlaced.sort((a, b) => a.order - b.order);
+          conflictsWith = earlierPlaced.map((x) => x.ref);
+        }
+      }
+      return {
+        ...(variantOf ? { variantOf, variantParentRevId } : {}),
+        ...(conflictsWith && conflictsWith.length > 0 ? { conflictsWith } : {}),
+      };
+    };
+
+    const failedFoldSources = new Set<string>();
+    const failedMandatoryFoldSources: string[] = [];
+    const deferredFoldFallbackSources: string[] = [];
+
+    // Hydrate mandatory notes at their baseline level first; if any are explicitly read (e.g. detail), upgrade them in request order under budget!
     const mandatorySegments: CompiledNoteSegment[] = [];
-    const mandatoryExplicitIndex: { index: number; entry: RevisionIndexEntry; lc: RecallLifecycleRecord; preferred: RecallLevel }[] = [];
+    const mandatoryExplicitByOrder = new Map<
+      number,
+      {
+        index: number;
+        entry: RevisionIndexEntry;
+        lc: RecallLifecycleRecord;
+        preferred: RecallLevel;
+        explicitMatches: readonly MatchedExplicitRequest[];
+      }[]
+    >();
 
     for (const cand of mandatoryCandidates) {
-      const baselineLevel = defaultLevelFromExposure(cand.lc.exposure) ?? "summary";
-      const seg = hydrate(cand.entry, cand.lc, baselineLevel);
-      if (!seg) continue;
-      if (cand.explicit && request.read) {
-        readStatus = "limited";
-        readRevisionId = seg.revisionId;
-        if (request.read.level === baselineLevel) {
-          readStatus = "delivered";
-        } else {
-          mandatoryExplicitIndex.push({
+      const baselineLevel =
+        capLevelByInjectionDefault(defaultLevelFromExposure(cand.lc.exposure), injectionDefaultCap) ??
+        capLevelByInjectionDefault("summary", injectionDefaultCap) ??
+        "summary";
+      const seg = hydrate(
+        cand.entry,
+        cand.lc,
+        baselineLevel,
+        relationMetaFor(cand.entry.revisionId, { deferVariantOf: true }),
+      );
+      if (!seg) {
+        failedFoldSources.add(cand.entry.revisionId);
+        failedMandatoryFoldSources.push(cand.entry.revisionId);
+        continue;
+      }
+      markPlaced(seg.revisionId);
+      if (cand.explicit && cand.explicitLevel !== null) {
+        let needsUpgrade = false;
+        for (const m of cand.explicitMatches) {
+          if (RECALL_LEVEL_RANK[baselineLevel] >= RECALL_LEVEL_RANK[m.level]) {
+            recordExplicitOutcome(m.order, "delivered", seg.revisionId);
+          } else {
+            recordExplicitOutcome(m.order, "limited", seg.revisionId);
+            needsUpgrade = true;
+          }
+        }
+        if (needsUpgrade) {
+          const list = mandatoryExplicitByOrder.get(cand.explicitOrder) ?? [];
+          list.push({
             index: mandatorySegments.length,
             entry: cand.entry,
             lc: cand.lc,
-            preferred: request.read.level,
+            preferred: cand.explicitLevel,
+            explicitMatches: cand.explicitMatches,
           });
+          mandatoryExplicitByOrder.set(cand.explicitOrder, list);
         }
       }
       mandatorySegments.push(seg);
     }
 
-    // 5. Pack under strict UTF-8 byte budget (C06).
+    // 5. Pack under strict UTF-8 byte budget (C06) with post-encoding byte accounting (R1.3.1-4).
     const historySegments: CompiledNoteSegment[] = [];
     const serializedPending = activePending.map((e) => ({
       eventId: e.eventId,
@@ -1372,9 +2501,29 @@ export class ScientistKernel {
       input: request.input,
     });
 
+    const hasPromptInput = request.input.trim().length > 0;
+    const promptRenderedOverhead = hasPromptInput
+      ? Buffer.byteLength(request.input, "utf8") + 1
+      : 0;
+
+    let usedRenderedNoteBytes = 0;
+    for (let i = 0; i < mandatorySegments.length; i += 1) {
+      const segBytes = estimateRenderedSegmentBytes(mandatorySegments[i]!);
+      usedRenderedNoteBytes = i === 0 ? segBytes : usedRenderedNoteBytes + 1 + segBytes;
+    }
+
     const encode = () => JSON.stringify(buildPayload());
     const mandatoryBody = encode();
-    const mandatoryBytes = Buffer.byteLength(mandatoryBody, "utf8");
+    const mandatoryRenderedBytes =
+      mandatorySegments.length > 0
+        ? usedRenderedNoteBytes + promptRenderedOverhead
+        : hasPromptInput
+          ? Buffer.byteLength(request.input, "utf8")
+          : 0;
+    const mandatoryBytes = Math.max(
+      Buffer.byteLength(mandatoryBody, "utf8"),
+      mandatoryRenderedBytes,
+    );
     if (mandatoryBytes > request.budgetBytes) {
       return {
         status: "mandatory_overflow",
@@ -1384,58 +2533,352 @@ export class ScientistKernel {
       };
     }
 
-    // Secondary-3: Upgrade explicitly requested mandatory note (e.g. read: { claimKey, level: "detail" }) when budget permits!
-    for (const upgrade of mandatoryExplicitIndex) {
-      const original = mandatorySegments[upgrade.index]!;
-      const origRank = levelCascade.indexOf(original.level);
-      const prefRank = levelCascade.indexOf(upgrade.preferred);
-      if (prefRank >= origRank) {
-        readStatus = "delivered";
-        continue;
-      }
-      for (const level of levelCascade.slice(prefRank, origRank)) {
-        const candidateSeg = hydrate(upgrade.entry, upgrade.lc, level);
-        if (!candidateSeg) continue;
-        mandatorySegments[upgrade.index] = candidateSeg;
-        if (Buffer.byteLength(encode(), "utf8") <= request.budgetBytes) {
-          if (level === upgrade.preferred) {
-            readStatus = "delivered";
-          }
-          break;
-        }
-        mandatorySegments[upgrade.index] = original;
+    const tagCatalogue =
+      request.includeTagCatalogue === true ? buildTagCatalogue(catalogueSources) : undefined;
+    const softOptionalCap =
+      typeof request.softOptionalBudgetBytes === "number" &&
+      Number.isFinite(request.softOptionalBudgetBytes)
+        ? Math.max(0, Math.floor(request.softOptionalBudgetBytes))
+        : null;
+    let softTagTableReserve = 0;
+    if (
+      softOptionalCap !== null &&
+      typeof request.softTagTableMaxBytes === "number" &&
+      Number.isFinite(request.softTagTableMaxBytes) &&
+      request.softTagTableMaxBytes > 0 &&
+      tagCatalogue !== undefined &&
+      tagCatalogue.length > 0
+    ) {
+      const renderedTable = renderTagCatalogueWithShown(
+        tagCatalogue,
+        Math.floor(request.softTagTableMaxBytes),
+      );
+      if (renderedTable.text.length > 0 && renderedTable.shownEntries.length > 0) {
+        softTagTableReserve = Buffer.byteLength(renderedTable.text, "utf8") + 2;
       }
     }
 
     let omittedCount = 0;
-    for (const candidate of optionalCandidates) {
-      const preferred: RecallLevel = candidate.explicit
-        ? request.read!.level
-        : (defaultLevelFromExposure(candidate.lc.exposure) ?? "cue");
-      if (candidate.explicit) readStatus = "limited";
+    let textPrefetchUsedBytes = 0;
+    let textPrefetchAddedCount = 0;
+    let textPrefetchStoppedByBudget = false;
+    const textOnlyRevisionIds: string[] = [];
+    const textOnlyClaimKeys: string[] = [];
+    const placedTagMatchedCandidates: {
+      readonly entry: RevisionIndexEntry;
+      readonly lc: RecallLifecycleRecord;
+    }[] = [];
+
+    const allFoldReplacersFailed = (targetRevId: string): boolean => {
+      const sources = foldedBySources.get(targetRevId);
+      if (!sources || sources.length === 0) return false;
+      for (let i = 0; i < sources.length; i += 1) {
+        if (!failedFoldSources.has(sources[i]!)) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const packOptionalCandidate = (
+      candidate: (typeof optionalCandidates)[number],
+      isFallback = false,
+      deferFoldFallback = false,
+    ): void => {
+      const revId = candidate.entry.revisionId;
+      if (placedRevIds.has(revId) || failedFoldSources.has(revId)) {
+        return;
+      }
+
+      const blockedByTextPrefetchCap =
+        candidate.isTextOnly &&
+        ((!isFallback && textPrefetchStoppedByBudget) || textPrefetchAddedCount >= prefetchMaxNotes);
+
+      const preferred: RecallLevel =
+        candidate.explicit && candidate.explicitLevel !== null
+          ? candidate.explicitLevel
+          : (capLevelByInjectionDefault(defaultLevelFromExposure(candidate.lc.exposure), injectionDefaultCap) ?? "cue");
+      if (candidate.explicit) {
+        for (const m of candidate.explicitMatches) {
+          recordExplicitOutcome(m.order, "limited", null);
+        }
+      }
 
       let placed = false;
-      const candidateLevels: readonly RecallLevel[] = levelCascade.slice(
-        levelCascade.indexOf(preferred),
-      );
-      for (const level of candidateLevels) {
-        const segment = hydrate(candidate.entry, candidate.lc, level);
-        if (!segment) continue;
-        historySegments.push(segment);
-        if (Buffer.byteLength(encode(), "utf8") <= request.budgetBytes) {
-          placed = true;
-          if (candidate.explicit) {
-            readRevisionId = segment.revisionId;
-            if (level === preferred) {
-              readStatus = "delivered";
-            }
+      let hitTextPrefetchByteLimit = false;
+      if (!blockedByTextPrefetchCap) {
+        const candidateLevels: readonly RecallLevel[] = levelCascade.slice(
+          levelCascade.indexOf(preferred),
+        );
+        const totalPlacedSoFar = mandatorySegments.length + historySegments.length;
+        const effectiveSoftLimit =
+          softOptionalCap === null
+            ? null
+            : totalPlacedSoFar === 0
+              ? softOptionalCap
+              : Math.max(0, softOptionalCap - softTagTableReserve);
+        const relMeta = relationMetaFor(revId, { deferVariantOf: candidate.explicit });
+        for (const level of candidateLevels) {
+          const segment = hydrate(candidate.entry, candidate.lc, level, relMeta);
+          if (!segment) continue;
+          const segRenderedBytes = estimateRenderedSegmentBytes(segment);
+          const projectedRenderedBytes =
+            totalPlacedSoFar === 0 ? segRenderedBytes : usedRenderedNoteBytes + 1 + segRenderedBytes;
+          if (effectiveSoftLimit !== null && projectedRenderedBytes > effectiveSoftLimit) {
+            continue;
           }
-          break;
+          if (projectedRenderedBytes + promptRenderedOverhead > request.budgetBytes) {
+            continue;
+          }
+          const segTextBytes = candidate.isTextOnly ? Buffer.byteLength(segment.text, "utf8") : 0;
+          if (candidate.isTextOnly && textPrefetchUsedBytes + segTextBytes > prefetchMaxBytes) {
+            if (level === "detail") {
+              continue;
+            }
+            hitTextPrefetchByteLimit = true;
+            break;
+          }
+          historySegments.push(segment);
+          if (Buffer.byteLength(encode(), "utf8") <= request.budgetBytes) {
+            placed = true;
+            markPlaced(segment.revisionId);
+            if (relMeta.variantParentRevId !== undefined) {
+              placedVariantParentRevId.set(segment.revisionId, relMeta.variantParentRevId);
+            }
+            usedRenderedNoteBytes = projectedRenderedBytes;
+            if (candidate.explicit) {
+              for (const m of candidate.explicitMatches) {
+                recordExplicitOutcome(
+                  m.order,
+                  RECALL_LEVEL_RANK[level] >= RECALL_LEVEL_RANK[m.level] ? "delivered" : "limited",
+                  segment.revisionId,
+                );
+              }
+            }
+            if (candidate.isTextOnly) {
+              textPrefetchUsedBytes += segTextBytes;
+              textPrefetchAddedCount += 1;
+              textOnlyRevisionIds.push(segment.revisionId);
+              textOnlyClaimKeys.push(segment.claimKey);
+            } else if (textPrefetchCfg !== undefined && candidate.tagMatches > 0) {
+              placedTagMatchedCandidates.push({ entry: candidate.entry, lc: candidate.lc });
+            }
+            break;
+          }
+          historySegments.pop();
         }
-        historySegments.pop();
       }
+
       if (!placed) {
         omittedCount += 1;
+        failedFoldSources.add(revId);
+        let fallbackPlacedTextOnly = false;
+        if (deferFoldFallback) {
+          deferredFoldFallbackSources.push(revId);
+        } else {
+          const targets = directFoldTargets.get(revId);
+          if (targets && targets.length > 0) {
+            for (let i = 0; i < targets.length; i += 1) {
+              const targetRevId = targets[i]!;
+              if (placedRevIds.has(targetRevId) || failedFoldSources.has(targetRevId)) {
+                continue;
+              }
+              if (!allFoldReplacersFailed(targetRevId)) {
+                continue;
+              }
+              const targetCand = rawNonExplicitByRevId.get(targetRevId);
+              if (!targetCand) continue;
+              const prevTextCount = textPrefetchAddedCount;
+              packOptionalCandidate(targetCand, true);
+              if (textPrefetchAddedCount > prevTextCount) {
+                fallbackPlacedTextOnly = true;
+              }
+            }
+          }
+        }
+        if (hitTextPrefetchByteLimit && !fallbackPlacedTextOnly) {
+          textPrefetchStoppedByBudget = true;
+        }
+      }
+    };
+
+    // Secondary-3 & R1.2-1: Process all explicit reads (mandatory upgrades + optional reads) in unified request order!
+    for (let order = 0; order < explicitReads.length; order += 1) {
+      const mandatoryUpgrades = mandatoryExplicitByOrder.get(order);
+      if (mandatoryUpgrades) {
+        for (const upgrade of mandatoryUpgrades) {
+          const original = mandatorySegments[upgrade.index]!;
+          const origRank = levelCascade.indexOf(original.level);
+          const prefRank = levelCascade.indexOf(upgrade.preferred);
+          if (prefRank >= origRank) {
+            for (const m of upgrade.explicitMatches) {
+              if (RECALL_LEVEL_RANK[original.level] >= RECALL_LEVEL_RANK[m.level]) {
+                recordExplicitOutcome(m.order, "delivered", original.revisionId);
+              }
+            }
+            continue;
+          }
+          const upgradeRelMeta = {
+            ...(original.variantOf ? { variantOf: original.variantOf } : {}),
+            ...(original.conflictsWith && original.conflictsWith.length > 0
+              ? { conflictsWith: original.conflictsWith }
+              : {}),
+          };
+          for (const level of levelCascade.slice(prefRank, origRank)) {
+            const candidateSeg = hydrate(upgrade.entry, upgrade.lc, level, upgradeRelMeta);
+            if (!candidateSeg) continue;
+            const projectedRenderedBytes =
+              usedRenderedNoteBytes +
+              estimateRenderedSegmentBytes(candidateSeg) -
+              estimateRenderedSegmentBytes(original);
+            if (projectedRenderedBytes + promptRenderedOverhead > request.budgetBytes) {
+              continue;
+            }
+            mandatorySegments[upgrade.index] = candidateSeg;
+            if (Buffer.byteLength(encode(), "utf8") <= request.budgetBytes) {
+              usedRenderedNoteBytes = projectedRenderedBytes;
+              for (const m of upgrade.explicitMatches) {
+                if (RECALL_LEVEL_RANK[level] >= RECALL_LEVEL_RANK[m.level]) {
+                  recordExplicitOutcome(m.order, "delivered", candidateSeg.revisionId);
+                }
+              }
+              break;
+            }
+            mandatorySegments[upgrade.index] = original;
+          }
+        }
+      }
+      const optionalForOrder = explicitOptionalByOrder.get(order);
+      if (optionalForOrder) {
+        for (const candidate of optionalForOrder) {
+          packOptionalCandidate(candidate, false, true);
+        }
+      }
+    }
+
+    for (const failedRevId of [...failedMandatoryFoldSources, ...deferredFoldFallbackSources]) {
+      const targets = directFoldTargets.get(failedRevId);
+      if (!targets) continue;
+      for (const targetRevId of targets) {
+        if (placedRevIds.has(targetRevId) || failedFoldSources.has(targetRevId)) continue;
+        if (!allFoldReplacersFailed(targetRevId)) continue;
+        const targetCand = rawNonExplicitByRevId.get(targetRevId);
+        if (targetCand) packOptionalCandidate(targetCand, true);
+      }
+    }
+
+    for (const candidate of nonExplicitOptionalCandidates) {
+      packOptionalCandidate(candidate);
+    }
+
+    // R1.3.1-6: Attach variant_of to already-placed segments whose owner/parent note was delivered
+    // (preserving explicit positions; omitting annotation if adding it would exceed budget).
+    const tryAttachPostPackVariantOf = (
+      segments: CompiledNoteSegment[],
+      isMandatoryList: boolean,
+    ): void => {
+      for (let i = 0; i < segments.length; i += 1) {
+        const seg = segments[i]!;
+        if (seg.variantOf) continue;
+        const vpRevId = resolveVariantParentRevId(seg.revisionId, placedVariantParentRevId);
+        if (vpRevId === undefined) continue;
+        const parentClaimKey = allNodesByRevId.get(vpRevId)?.entry.claimKey;
+        if (!parentClaimKey) continue;
+        const annotated: CompiledNoteSegment = {
+          ...seg,
+          variantOf: formatHeaderClaimRef(parentClaimKey, vpRevId),
+        };
+        const deltaRendered =
+          estimateRenderedSegmentBytes(annotated) - estimateRenderedSegmentBytes(seg);
+        const projectedRenderedBytes = usedRenderedNoteBytes + deltaRendered;
+        if (projectedRenderedBytes + promptRenderedOverhead > request.budgetBytes) {
+          continue;
+        }
+        if (!isMandatoryList && softOptionalCap !== null) {
+          const softLimit =
+            mandatorySegments.length + historySegments.length <= 1
+              ? softOptionalCap
+              : Math.max(0, softOptionalCap - softTagTableReserve);
+          if (projectedRenderedBytes > softLimit) {
+            continue;
+          }
+        }
+        segments[i] = annotated;
+        if (Buffer.byteLength(encode(), "utf8") <= request.budgetBytes) {
+          usedRenderedNoteBytes = projectedRenderedBytes;
+          placedVariantParentRevId.set(seg.revisionId, vpRevId);
+        } else {
+          segments[i] = seg;
+        }
+      }
+    };
+    tryAttachPostPackVariantOf(mandatorySegments, true);
+    tryAttachPostPackVariantOf(historySegments, false);
+
+    let textPrefetchTelemetry: TextPrefetchCompileTelemetry | undefined;
+    if (textPrefetchCfg !== undefined) {
+      const noteSources: Record<string, PrefetchNoteSource> = {};
+      for (let i = 0; i < textOnlyClaimKeys.length; i += 1) {
+        noteSources[textOnlyClaimKeys[i]!] = "text";
+      }
+      if (placedTagMatchedCandidates.length > 0) {
+        const tagSummaryIds: string[] = [];
+        if (prefetchQueryTokenSet !== null) {
+          for (let i = 0; i < placedTagMatchedCandidates.length; i += 1) {
+            const item = placedTagMatchedCandidates[i]!;
+            if (item.lc.exposure === "summary" || item.lc.exposure === "detail") {
+              tagSummaryIds.push(item.entry.revisionId);
+            }
+          }
+        }
+        const tagSummaries =
+          tagSummaryIds.length > 0
+            ? this.repository.getRevisionSummaries(tagSummaryIds)
+            : new Map<string, string>();
+        const tagConditions =
+          tagSummaryIds.length > 0 && this.repository.getRevisionConditions
+            ? this.repository.getRevisionConditions(tagSummaryIds)
+            : new Map<string, string>();
+        for (let i = 0; i < placedTagMatchedCandidates.length; i += 1) {
+          const item = placedTagMatchedCandidates[i]!;
+          let textMatched = false;
+          if (prefetchQueryTokenSet !== null) {
+            const tagText = item.entry.tags.join(" ");
+            let docText: string;
+            if (item.lc.exposure === "cue") {
+              docText = `${tagText} ${item.entry.label}`;
+            } else {
+              const summary = tagSummaries.get(item.entry.revisionId) ?? "";
+              const labelPart =
+                item.entry.label.length > 0 && !summary.includes(item.entry.label)
+                  ? item.entry.label
+                  : "";
+              const appPart = item.entry.applicability ?? "";
+              const rawCond = tagConditions.get(item.entry.revisionId) ?? "";
+              const condPart =
+                rawCond.trim().length > 0 && rawCond.trim() !== appPart.trim() ? rawCond : "";
+              docText = `${tagText} ${labelPart} ${summary} ${appPart} ${condPart}`;
+            }
+            const docTokens = tokenizeForPrefetch(docText);
+            for (let t = 0; t < docTokens.length; t += 1) {
+              if (prefetchQueryTokenSet.has(docTokens[t]!)) {
+                textMatched = true;
+                break;
+              }
+            }
+          }
+          noteSources[item.entry.claimKey] = textMatched ? "both" : "tag";
+        }
+      }
+      textPrefetchTelemetry = {
+        noteSources,
+        textOnlyRevisionIds,
+        textOnlyClaimKeys,
+        textOnlyAddedCount: textPrefetchAddedCount,
+        textOnlyAddedBytes: textPrefetchUsedBytes,
+      };
+      if (activePrefetchScope !== null) {
+        activePrefetchScope.telemetry = textPrefetchTelemetry;
       }
     }
 
@@ -1456,13 +2899,26 @@ export class ScientistKernel {
       byteLength: Buffer.byteLength(finalBody, "utf8"),
       omittedCount,
       maskedRevisionIds: [...maskedRevisionIds],
-      ...(request.read ? { readStatus, readRevisionId } : {}),
+      ...(request.read
+        ? {
+            readStatus: explicitOutcomes[0]!.status,
+            readRevisionId: explicitOutcomes[0]!.revisionId,
+          }
+        : {}),
+      ...(request.reads !== undefined
+        ? {
+            readOutcomes: explicitOutcomes.map((o) => ({
+              claimKey: o.claimKey,
+              revisionId: o.revisionId,
+              status: o.status,
+            })),
+          }
+        : {}),
       focusedDecisions,
       body: finalBody,
       payload: finalPayload,
-      ...(request.includeTagCatalogue === true
-        ? { tagCatalogue: buildTagCatalogue(catalogueSources) }
-        : {}),
+      ...(tagCatalogue !== undefined ? { tagCatalogue } : {}),
+      ...(textPrefetchTelemetry !== undefined ? { textPrefetch: textPrefetchTelemetry } : {}),
     };
   }
 
