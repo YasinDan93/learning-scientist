@@ -251,8 +251,11 @@ describe("0.4.1 receipts match what was shown", () => {
 
 // Added in rework round 1: unknown keys are never dropped silently when mandatory notes leave little room.
 describe("0.4.1 unknown keys under a tight budget", () => {
+  // One test per budget slice: a single 450-call test exceeded the 30 s CI timeout on Windows.
+  let answered = 0;
+  const slices = Array.from({ length: 8 }, (_, i) => [1200 + i * 380, Math.min(4200, 1200 + i * 380 + 360)] as const);
   for (const [label, ch] of [["ascii", "a"], ["multibyte", "限"]] as const) {
-    test(`10. ${label}`, () => {
+    for (const [from, to] of slices) test(`10. ${label} ${from}-${to}`, () => {
       const e = makeEnv();
       const keys = Array.from({ length: 10 }, (_, i) => `r.${String(i).padStart(3, "0")}${i % 2 === 0 ? "k".repeat(120) : ""}`);
       inStore(e, () => {
@@ -263,8 +266,7 @@ describe("0.4.1 unknown keys under a tight budget", () => {
         for (const k of keys.slice(0, 3)) db.query("UPDATE note_lifecycle SET mandatory=1 WHERE revision_id IN (SELECT revision_id FROM note_revisions WHERE claim_key = ?)").run(k);
       });
       const unknown = ["no.such1", "no.such2", "no.such3"];
-      let answered = 0;
-      for (let budget = 1200; budget <= 4200; budget += 20) {
+      for (let budget = from; budget <= to; budget += 20) {
         writeFileSync(e.cfg, JSON.stringify({ schemaVersion: 1, storageRoot: e.root, workspaces: [{ path: e.ws, authenticatedPrincipal: "owner", contextBudgetBytes: budget }] }));
         for (const extra of [[keys[1]!, keys[3]!], [keys[3]!], []]) {
           const r = res(e, "other", { expandKeys: [...unknown, ...extra] });
@@ -279,9 +281,9 @@ describe("0.4.1 unknown keys under a tight budget", () => {
           expect({ budget, silent }).toEqual({ budget, silent: [] });
         }
       }
-      expect(answered).toBeGreaterThan(20);
-    }, 30_000);
+    });
   }
+  test("10. enough of the slices answered", () => expect(answered).toBeGreaterThan(40));
 });
 
 // Added in rework round 2 (release review NO-GO): every requested key has a visible fate, also when the queries are narrower than the expansion.
