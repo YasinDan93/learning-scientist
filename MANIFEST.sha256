@@ -151,7 +151,7 @@ ba7b36d8db3a4a41ef39bdc52bb04e61f6b336ded8c4859157217bf5b41f7ba0  ./tests/learni
 644a55695a0b286365ca8ba500da1f8a3963c44892392cdece9209d1712e73c8  ./tests/learning-scientist/r10-independent-review-regressions.test.ts
 5c1a0acba72617abb6592e3d417994fcfafe6e338e1f93c3c0733fe932f6fb7d  ./tests/learning-scientist/r11-031-frozen.test.ts
 7e524c7d0a6af13c61c6be8c9c6797d14d4a204bf24ee50502cfa4a4c7b96c4e  ./tests/learning-scientist/r11-040-compact.test.ts
-8c51764f0b28319168b35d5599c8f083c4507450caf8603ddba8f489cf4325d5  ./tests/learning-scientist/r11-040-frozen-omission.test.ts
+b57824369a1ba2e48cf8956e1bba8796884c2e472fc7a845924e249171aa6786  ./tests/learning-scientist/r11-040-frozen-omission.test.ts
 e262a0036d7c15016915b374fe5fdf3585e7093b33e5aac26f57428be72f581a  ./tests/learning-scientist/r11-040-frozen-queries.test.ts
 d9c87054679a0cf7ee0a5ed968c4219f2926cca96f39fbd2904643ee63db231f  ./tests/learning-scientist/r11-040-frozen.test.ts
 59bd5480e9f92453de7bfad0a72d397db6097ea2c6df279b7aaf9a2874890e68  ./tests/learning-scientist/r11-040-queries.test.ts

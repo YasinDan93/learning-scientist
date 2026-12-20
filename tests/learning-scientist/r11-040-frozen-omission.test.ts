@@ -136,15 +136,16 @@ describe("0.4.0 no silent omission", () => {
     });
   }
 
-  test("sweep of note sizes and counts", () => {
-    for (const count of [9, 14]) {
-      for (let size = 236; size <= 296; size += 4) {
+  // one notebook per test: a single looping test exceeded the 30 s limit on the Windows runner
+  for (const count of [9, 14]) {
+    for (let size = 236; size <= 296; size += 4) {
+      test(`sweep: ${count} notes of size ${size}`, () => {
         const e = makeEnv();
         seed(e, count, (n) => "限".repeat(size) + n);
         conserved(call(e, "ls_recall", { queries: eight() }), count);
-      }
+      });
     }
-  });
+  }
 });
 
 // Round 2: one long key must not hide shorter ones or cost the mandatory notes.
