@@ -15,7 +15,7 @@ import { runRecallPipeline } from "../../src/learning-scientist/session/recall-p
 import { externalWorkspaceDir, withLearningStorage } from "../../src/learning-scientist/session/storage-locator.ts";
 
 const REPO = resolve(import.meta.dir, "../..");
-const TEXT = join(REPO, "docs/learning-scientist/product/r11-r1-3-text");
+const TEXT = join(REPO, "docs/learning-scientist/product/r11-040-text");
 const SOFT = 4096;
 const bytes = (s: string) => Buffer.byteLength(s, "utf8");
 const dirs: string[] = [];

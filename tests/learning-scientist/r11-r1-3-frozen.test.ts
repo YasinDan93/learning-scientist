@@ -10,7 +10,7 @@ import { runRecallPipeline } from "../../src/learning-scientist/session/recall-p
 import { externalWorkspaceDir, withLearningStorage } from "../../src/learning-scientist/session/storage-locator.ts";
 
 const REPO = resolve(import.meta.dir, "../..");
-const TEXT = join(REPO, "docs/learning-scientist/product/r11-r1-3-text");
+const TEXT = join(REPO, "docs/learning-scientist/product/r11-040-text");
 const bytes = (s: string) => Buffer.byteLength(s, "utf8");
 const dirs: string[] = [];
 afterEach(() => {
@@ -210,6 +210,7 @@ describe("R1.3-3 rules text", () => {
   test("11. the rules template matches the spec file and keeps rules + hook within 6 KB", () => {
     const rules = readFileSync([join(REPO, "docs/learning-scientist/oss/templates/mcp/rules.md"), join(REPO, "templates/mcp/rules.md")].find(existsSync)!, "utf8").replaceAll("\r\n", "\n");
     if (existsSync(TEXT)) expect(rules).toBe(readFileSync(join(TEXT, "rules.md"), "utf8").replaceAll("\r\n", "\n"));
-    expect(bytes(rules)).toBeLessThanOrEqual(6144 - 4096);
+    // 0.4.0 (r11-040-spec.md 2): rules budget raised from 2048 to 2304 for the pending-item sentence, then to 2560 for the batch-lookup sentence (section 6.4).
+    expect(bytes(rules)).toBeLessThanOrEqual(2560);
   });
 });

@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { neutralizeNoticeLines } from "../core/injection-safety.ts";
 import type { TagCatalogueEntry } from "../core/tag-catalogue.ts";
-import type { ExplicitReadOutcome, ExplicitReadRequest } from "../kernel.ts";
+import {
+  compactRenderedNoteHeaderLine,
+  formatHeaderClaimRef,
+  type ExplicitReadOutcome,
+  type ExplicitReadRequest,
+} from "../kernel.ts";
 import {
   EvidenceReopeningEngine,
   type PublicEvidenceSource,
@@ -103,6 +108,8 @@ export function runKernelBackedHostTurn(input: {
   readonly softOptionalBudgetBytes?: number;
   readonly softTagTableMaxBytes?: number;
   readonly includeTagCatalogue?: boolean;
+  readonly compactRender?: boolean;
+  readonly includeSentMeta?: boolean;
   readonly principal?: string;
   readonly workspaceObservation?: WorkspaceObservation;
   readonly nowMs?: number;
@@ -110,6 +117,7 @@ export function runKernelBackedHostTurn(input: {
   readonly status: string;
   readonly mode?: string;
   readonly sent?: readonly string[];
+  readonly sentMeta?: readonly StructuredPacketEntry["meta"][];
   readonly resumePriorSession?: boolean;
   readonly usage?: unknown;
   readonly deliveryId?: string;
@@ -120,6 +128,7 @@ export function runKernelBackedHostTurn(input: {
   readonly readRevisionId?: string | null;
   readonly readOutcomes?: readonly ExplicitReadOutcome[];
   readonly tagCatalogue?: readonly TagCatalogueEntry[];
+  readonly omittedClaimKeys?: readonly string[];
   readonly reason?: string;
 } {
   const opened = openAuthorizedWorkspaceKernelReadOnly(input.workspace, {
@@ -193,6 +202,19 @@ export function runKernelBackedHostTurn(input: {
     let phase1cCapacityExceeded = false;
     let sawExperienceStateMarker = false;
     let sawReviewNeededMarker = false;
+    let finalEntryMeta: StructuredPacketEntry["meta"][] = [];
+    let droppedTransformClaimRefs: string[] = [];
+
+    const compactEntryText = (text: string): string => {
+      const nlIdx = text.indexOf("\n");
+      if (nlIdx < 0) {
+        return compactRenderedNoteHeaderLine(text);
+      }
+      return `${compactRenderedNoteHeaderLine(text.slice(0, nlIdx))}\n${text.slice(nlIdx + 1)}`;
+    };
+
+    const effectiveTeamSegments =
+      input.compactRender === true ? teamSegments.map(compactEntryText) : teamSegments;
 
     const res = handle.adapter.compileBackedTurn({
       coords: handle.coords,
@@ -211,11 +233,14 @@ export function runKernelBackedHostTurn(input: {
         ? { softTagTableMaxBytes: input.softTagTableMaxBytes }
         : {}),
       ...(input.includeTagCatalogue === true ? { includeTagCatalogue: true } : {}),
+      ...(input.compactRender === true ? { compactRender: true } : {}),
       usage: "unknown",
       transformSent: (sent, payload, entryMeta) => {
         phase1cCapacityExceeded = false;
         sawExperienceStateMarker = false;
         sawReviewNeededMarker = false;
+        finalEntryMeta = [];
+        droppedTransformClaimRefs = [];
         const entries: StructuredPacketEntry[] = sent.map((text, idx) => ({
           text,
           meta: entryMeta[idx] ?? { kind: "other" },
@@ -242,13 +267,31 @@ export function runKernelBackedHostTurn(input: {
           new Map(),
           kernelTrustedRevIds,
         );
+        const maybeCompacted =
+          input.compactRender === true
+            ? trustSanitized.map((entry) =>
+                entry.meta.kind === "note" || entry.meta.kind === "team"
+                  ? { ...entry, text: compactEntryText(entry.text) }
+                  : entry,
+              )
+            : trustSanitized;
+        const preTeamNoteOrder: { readonly revId: string; readonly claimRef: string }[] = [];
+        for (let i = 0; i < maybeCompacted.length; i += 1) {
+          const m = maybeCompacted[i]!.meta;
+          if (m.kind === "note") {
+            preTeamNoteOrder.push({
+              revId: m.revisionId,
+              claimRef: formatHeaderClaimRef(m.claimKey, m.revisionId),
+            });
+          }
+        }
         const teamBudgetBytes =
           compileSoftBudgetBytes !== undefined
             ? Math.min(compileBudgetBytes, compileSoftBudgetBytes + latestReserveBytes)
             : compileBudgetBytes;
         const withTeam = injectTeamEntriesWithBudget(
-          trustSanitized,
-          teamSegments,
+          maybeCompacted,
+          effectiveTeamSegments,
           teamBudgetBytes,
         );
 
@@ -414,6 +457,20 @@ export function runKernelBackedHostTurn(input: {
             ? entry
             : { ...entry, text: neutralizeNoticeLines(entry.text) },
         );
+        finalEntryMeta = safeCombined.map((entry) => entry.meta);
+        const survivingRevIds = new Set<string>();
+        for (let i = 0; i < safeCombined.length; i += 1) {
+          const m = safeCombined[i]!.meta;
+          if (m.kind === "note") {
+            survivingRevIds.add(m.revisionId);
+          }
+        }
+        for (let i = 0; i < preTeamNoteOrder.length; i += 1) {
+          const item = preTeamNoteOrder[i]!;
+          if (!survivingRevIds.has(item.revId)) {
+            droppedTransformClaimRefs.push(item.claimRef);
+          }
+        }
         return finalizeStructuredHostSent(safeCombined);
       },
     });
@@ -451,10 +508,35 @@ export function runKernelBackedHostTurn(input: {
       };
     }
 
+    const mergedOmittedClaimKeys: string[] = [];
+    const seenOmitted = new Set<string>();
+    const deliveredClaimRefs = new Set<string>();
+    for (let i = 0; i < finalEntryMeta.length; i += 1) {
+      const m = finalEntryMeta[i]!;
+      if (m.kind === "note") {
+        deliveredClaimRefs.add(formatHeaderClaimRef(m.claimKey, m.revisionId));
+      }
+    }
+    for (const key of droppedTransformClaimRefs) {
+      if (!deliveredClaimRefs.has(key) && !seenOmitted.has(key)) {
+        seenOmitted.add(key);
+        mergedOmittedClaimKeys.push(key);
+      }
+    }
+    for (const key of res.omittedClaimKeys ?? []) {
+      if (!deliveredClaimRefs.has(key) && !seenOmitted.has(key)) {
+        seenOmitted.add(key);
+        mergedOmittedClaimKeys.push(key);
+      }
+    }
+
     return {
       status: "ready",
       mode: res.observation.mode,
       sent: res.observation.sent,
+      ...(input.compactRender === true || input.includeSentMeta === true
+        ? { sentMeta: finalEntryMeta }
+        : {}),
       resumePriorSession: res.observation.resumePriorSession,
       usage: res.observation.usage,
       deliveryId: res.deliveryId,
@@ -465,6 +547,7 @@ export function runKernelBackedHostTurn(input: {
       ...(res.readRevisionId !== undefined ? { readRevisionId: res.readRevisionId } : {}),
       ...(res.readOutcomes !== undefined ? { readOutcomes: res.readOutcomes } : {}),
       ...(res.tagCatalogue !== undefined ? { tagCatalogue: res.tagCatalogue } : {}),
+      ...(mergedOmittedClaimKeys.length > 0 ? { omittedClaimKeys: mergedOmittedClaimKeys } : {}),
     };
   } finally {
     handle.close();

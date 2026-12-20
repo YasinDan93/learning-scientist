@@ -28,13 +28,15 @@
 
 - **僅在本機執行**：所有儲存、檢索、校驗與注入皆在本機完成，不上傳任何內容。
 - **預設不讀取**：未授權的空白工作區不會被鉤子、`doctor` 或 `proposals list` 自動讀取或開通。
-- **AGY 例外**：為某個工作區安裝 AGY 鉤子後，即使該工作區是空白的或已撤銷授權，鉤子在同一對話的第二輪起每輪都會從 AGY 資料目錄讀取目前對話的紀錄；未授權期間讀到的內容不會儲存、不會注入，之後授權了也不會補收（詳見[已知限制](#已知限制v020)）。
+- **AGY 例外**：為某個工作區安裝 AGY 鉤子後，即使該工作區是空白的或已撤銷授權，鉤子在同一對話的第二輪起每輪都會從 AGY 資料目錄讀取目前對話的紀錄；未授權期間讀到的內容不會儲存、不會注入，之後授權了也不會補收（詳見[已知限制](#已知限制v040)）。
 - **須由使用者主動授權資料夾**：必須由使用者透過確認後的首條 `learning-scientist remember` 明確授權工作區，才會寫入或注入記憶。
 - **零遙測**：不發起背景網路連線，也不觸發外部模型呼叫。
 
 ## 支援的宿主與相容版本區間（鉤子模式）
 
-鉤子會將你**在安裝時宣告的宿主版本**（`--host-version`）與下表相容區間核對，**不偵測**實際執行中的宿主版本。升級宿主後，請以新版本號重新執行 `learning-scientist install`；若新版本不在相容區間內，`install` 會拒絕安裝，此時請對該宿主執行 `learning-scientist uninstall --apply`，直到新版矩陣支援為止。否則鉤子會繼續在新版宿主下運作。
+鉤子會將你**在安裝時宣告的宿主版本**（`--host-version`）與下表相容區間核對，**不偵測**實際執行中的宿主版本。在相容區間內升級宿主無需任何操作，已安裝的鉤子照常運作。若宿主超出區間（新的主版本號），請對該宿主執行 `learning-scientist uninstall --apply`，直到新版矩陣支援為止；否則鉤子會繼續在新版宿主下運作。
+
+`--host-version` 依宿主自身 `--version` 印出的版本號填寫 `主.次.修訂`，不帶名稱與 `v` 前綴（Codex 預發布版保留後綴，例如 `0.179.0-alpha.5.1`）。
 
 | 宿主 | 矩陣修訂號 | 相容區間 | 已實測版本 |
 |---|---|---|---|
@@ -115,11 +117,12 @@ learning-scientist install \
 
 ## 召回、標籤表、展開與預算
 
-- **標籤表與 `tags`**：在預算允許時，每次 `ls_recall` 回應皆會附帶筆記本中所有可命中標籤的標籤表（超出時可用 `ls_tags` 翻頁）。初次查詢未命中時，模型可從標籤表中挑選合適標籤（支援跨語言）並帶 `tags` 再次呼叫 `ls_recall`。
+- **標籤表與 `tags`**：單項 `ls_recall`，或批量中有某項沒命中時，在預算允許的情況下回應會附帶筆記本中可命中標籤的標籤表（超出時可用 `ls_tags` 翻頁）。初次查詢未命中時，模型可從標籤表中挑選合適標籤（支援跨語言）並帶 `tags` 再次呼叫 `ls_recall`。
+- **一次查多項（`queries`）**：`ls_recall` 可接收最多 8 個 `{query, tags?}`，一次回傳合併後的筆記，並點名沒有命中的項目。處理一批事項前先用它。
 - **展開詳情（`expand`）**：傳入 `expand` 給 `ls_recall`（或在命令列 `learning-scientist recall` 傳入 `--expand <claimKey>`）可依 `claimKey` 讀取該筆記的詳情級正文並保留信任橫幅（`expanded.status` 為 `delivered`、`limited` 或 `not_found`）。
 - **預設只給便箋摘要**：每條帶 `date=`；用 `expandKeys`（最多 8 個 `claimKey`）一次讀取多條全文。未設定 `contextBudgetBytes` 時，鉤子對非必帶筆記使用 4096 位元組軟上限。
 - **有關係的筆記**：經確認的合併或取代會隱藏舊筆記（仍可展開）；未確認的以 `variant_of=` 排在旁邊；矛盾的標 `conflicts_with=`。會破壞標頭行的鍵顯示為 `rev:<revisionId>`，`expand` 可直接使用。
-- **總位元組預算（`contextBudgetBytes`）**：可在 `mcp.json` 與鉤子設定中依工作區設定，鉗制於 `[0, 65536]` 位元組（硬頂 64 KB），預設為 `16384` 位元組（16 KB）。優先序為筆記 > 標籤表（至多 8192 位元組）> `Consolidation pending` 積壓提示行；超出剩餘預算的較低優先區塊會整塊省略，不會擠掉筆記。鉤子宿主例外：未設定時，非必帶筆記限制在 4096 位元組軟上限內。
+- **總位元組預算（`contextBudgetBytes`）**：可在 `mcp.json` 與鉤子設定中依工作區設定，鉗制於 `[0, 65536]` 位元組（硬頂 64 KB），預設為 `16384` 位元組（16 KB）。優先序為筆記 > 標籤表（至多 8192 位元組）> `Consolidation pending` 積壓提示行；超出剩餘預算的較低優先區塊會整塊省略，不會擠掉筆記。鉤子宿主例外：未設定時，非必帶筆記限制在 4096 位元組軟上限內。MCP 的 `ls_recall` 另有上限：單次呼叫回傳的文字最多 7168 位元組（設定得更小則取更小值），有筆記命中時標籤表至多 1536 位元組。命中很多時只列出部分鍵，其餘以 `(+N more)` 計數。16384 位元組的預設值用於命令列與設定項，不是單次 MCP 呼叫的回傳量。
 - **唯讀命令列 `recall`**（供無 MCP 工具的鉤子宿主模型主動查詢，固定 16384 位元組預算，不彈確認、不被代理環境變數攔截）：
 
 ```sh
@@ -253,11 +256,11 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `state/`：AGY 會話游標與指紋狀態
   - `workspaces/`：外置 SQLite 筆記本與附屬狀態檔案（`~/.learning-scientist/workspaces/`）
 
-## 已知限制（v0.3.1）
+## 已知限制（v0.4.0）
 
 - **並行寫入時的短暫鎖等待報錯**：另一個程序持有筆記本寫鎖超過約 1.6 秒時，並行呼叫可能回報 `storage_unavailable` 或 `busy_exhausted`；筆記本沒有問題，重試即可。
 
-- **以宣告的宿主版本為準**：鉤子信任安裝時透過 `--host-version` 宣告的版本，不偵測宿主升級；升級後請重新執行 `learning-scientist install`，新版本不在矩陣內時請執行 `learning-scientist uninstall --apply`。
+- **以宣告的宿主版本為準**：鉤子信任安裝時透過 `--host-version` 宣告的版本，不偵測宿主升級；區間內的升級無需操作，宿主出新的主版本且不在矩陣內時請執行 `learning-scientist uninstall --apply`。
 - **AGY 對話紀錄讀取**：同一對話第二輪起（第一輪僅記錄起始位置），鉤子都會從 AGY 資料目錄讀取該對話的紀錄以推進游標，即使工作區尚未授權或已撤銷授權；未授權時讀到的內容不會儲存，也不會注入。
 - **安裝期間編輯宿主設定**：`install --apply` 與 `uninstall --apply` 寫入期間持有獨占鎖檔 `~/.learning-scientist/config/install.lock`，兩條這類命令不會同時寫入；後來的一條回報 `install_in_progress` 並給出鎖檔路徑。若確認沒有安裝或解除安裝正在執行（例如程序異常結束後），刪除該檔案再重新執行。寫入前還會重新讀取宿主設定，若內容已變動則回報 `host_config_changed`（重新執行即可）；任何一步失敗時，`install` 會還原它已替換的鉤子設定與 `mcp.json`（以及安裝記錄），但內容已被改動的檔案保持不動。鎖對其他程式無效：其他程式在最後一次重新讀取到替換檔案之間的短暫空窗內對宿主設定所做的修改仍可能被覆蓋；附時間戳記的備份保存的是讀取到的那個版本。
 - **Codex 鉤子區塊**：`install` 管理 Codex `config.toml` 中 `# >>> learning-scientist` 與 `# <<< learning-scientist` 之間的行；在這段內新增的內容，重裝時會被取代、解除安裝時會被刪除。
@@ -272,7 +275,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 - **暫不支援 Windows 鉤子**：Windows 上執行 `install --host claude-code|codex|agy` 會直接回報 `hooks_unsupported_on_windows`，請改用 `learning-scientist install --host mcp`（`uninstall`、`doctor` 與 `hook` 仍可用於清理舊條目）。Windows 11 上的 MCP 路線已用 dsh 和 opencode 實測，VS Code 設定尚未實測。
 - **AGY 鉤子位置**：AGY 的 `hooks.json` 位於工作區內的 `.agents/hooks.json`，具備寫檔能力的模型有可能改寫它。
 - **無沙箱宿主**：在未對 `~/.learning-scientist` 實施檔案系統隔離的宿主中，具備命令或寫檔能力的模型有可能直接改寫筆記本檔案。
-- **召回依賴關鍵詞**：召回依據規範化關鍵詞標籤比對（忽略大小寫、首尾空白與 Unicode NFC/NFD 差異），不做語意理解；`API_PORT` 這類識別字會先拆成詞再比對。在 MCP 模式與開啟 `tagTable: true` 的鉤子下，回應皆會附帶可命中標籤表（被截斷時可呼叫 `ls_tags` 翻頁查看），代理可從標籤表中挑選合適標籤（支援跨語言）並傳入 `tags` 或 `expand` 再次呼叫 `ls_recall`（或命令列 `learning-scientist recall`）。關閉 `tagTable` 時，鉤子在沒有標籤命中時不注入內容，中文提問須為筆記加上中文標籤。
+- **召回依賴關鍵詞**：召回依據規範化關鍵詞標籤比對（忽略大小寫、首尾空白與 Unicode NFC/NFD 差異），不做語意理解；`API_PORT` 這類識別字會先拆成詞再比對。在 MCP 模式與開啟 `tagTable: true` 的鉤子下，回應皆會附帶可命中標籤表（MCP 的 `queries` 批量查詢各項全部命中時省略；被截斷時可呼叫 `ls_tags` 翻頁查看），代理可從標籤表中挑選合適標籤（支援跨語言）並傳入 `tags` 或 `expand` 再次呼叫 `ls_recall`（或命令列 `learning-scientist recall`）。關閉 `tagTable` 時，鉤子在沒有標籤命中時不注入內容，中文提問須為筆記加上中文標籤。
 - **不感知宿主上下文視窗與壓縮臨界點**：產品不感知宿主目前上下文視窗餘量；當宿主恰處壓縮臨界點時，本工具的注入可能使其越線，且鉤子每輪注入會留在對話歷史中累積；若宿主接近壓縮門檻，建議調小設定中的 `contextBudgetBytes`。
 - **MCP 通道的「使用者原話」為聲明而非核實**：透過 MCP `ls_raw_add` 以 `kind: "user_statement"` 登記的原料屬於代理聲明，而非獨立核實的使用者原始對話紀錄。
 - **舊鉤子設定不會自動開啟 `tagTable`**：升級二進位不會自動改寫已安裝的舊鉤子設定；如需啟用鉤子標籤表與積壓提示，請重新執行 `learning-scientist install ... --apply`。

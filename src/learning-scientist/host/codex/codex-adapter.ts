@@ -387,6 +387,7 @@ export class CodexHostAdapter {
     readonly softOptionalBudgetBytes?: number;
     readonly softTagTableMaxBytes?: number;
     readonly includeTagCatalogue?: boolean;
+    readonly compactRender?: boolean;
     readonly usage?: UsageMeasurement;
     /** Optional final host-side transform (e.g. per-reader fading or visible team instructions) bound into the durable receipt! */
     readonly transformSent?: (
@@ -408,6 +409,7 @@ export class CodexHostAdapter {
         readonly readRevisionId?: string | null;
         readonly readOutcomes?: readonly ExplicitReadOutcome[];
         readonly tagCatalogue?: readonly TagCatalogueEntry[];
+        readonly omittedClaimKeys?: readonly string[];
       }
     | {
         readonly status: "denied" | "revoked" | "unavailable" | "unsupported" | "mandatory_overflow" | "conflict";
@@ -445,6 +447,7 @@ export class CodexHostAdapter {
         ? { softTagTableMaxBytes: input.softTagTableMaxBytes }
         : {}),
       ...(input.includeTagCatalogue === true ? { includeTagCatalogue: true } : {}),
+      ...(input.compactRender === true ? { compactRender: true } : {}),
       usage: input.usage ?? "unknown",
       renderHostPayload: (ready, mode) => {
         const base = renderCompiledPacketForHost(ready.payload, mode);
@@ -601,6 +604,9 @@ export class CodexHostAdapter {
       ...(readFields !== null ? readFields : {}),
       ...(readOutcomesField !== undefined ? { readOutcomes: readOutcomesField } : {}),
       ...(compiled.tagCatalogue !== undefined ? { tagCatalogue: compiled.tagCatalogue } : {}),
+      ...(compiled.omittedClaimKeys !== undefined
+        ? { omittedClaimKeys: compiled.omittedClaimKeys }
+        : {}),
     };
   }
 

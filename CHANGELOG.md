@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 - 2026-12-19
+
+### Added
+
+- `ls_recall` accepts `queries`: up to 8 `{query, tags?}` lookups in one call, with each note returned once and unmatched items named.
+
+### Changed
+
+- `ls_recall` results are compact: the text of one call is at most 7168 bytes, one line stating the default header values, shorter note headers (`[claimKey | rev= | date= | non-default fields]`), `proof=unrecorded` on records that carry no proof, and a `More matching notes (use expandKeys): …` line, with a `(+N more)` count when not every key fits, so nothing matched is dropped silently. CLI `recall` and hook injection keep their format.
+- Server instructions, the `ls_recall` description and `templates/mcp/rules.md`: look up a list of items together, and keep this conversation's pending items out of project memory. **If you pasted the rules into your project, paste the new file again.**
+- No storage schema change and no hook config change.
+
 ## 0.3.1 - 2026-12-18
 
 ### Changed

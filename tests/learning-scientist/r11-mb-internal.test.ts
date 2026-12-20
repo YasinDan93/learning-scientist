@@ -83,6 +83,20 @@ function openClient(s: Sandbox, workspace: string = s.ws) {
   return { srv, rpc, callTool };
 }
 
+const DEFAULT_FIELDS = new Set(["status=current", "validity=supported_in_context", "level=summary", "scope=project", "proof=user_decided"]);
+const compactOfHook = (text: string): string =>
+  [
+    "Defaults unless marked: status=current, validity=supported_in_context, level=summary, scope=project, proof=user_decided.",
+    ...text.split("\n").map((line) => {
+      if (!line.startsWith("[status=")) return line;
+      const parts = line.slice(1, -1).split(" | ");
+      const get = (name: string) => parts.find((p) => p.startsWith(`${name}=`));
+      const rest = parts.filter((p) => !DEFAULT_FIELDS.has(p) && !/^(claim|rev|date)=/.test(p));
+      if (get("proof") === undefined) rest.push("proof=unrecorded");
+      return `[${[get("claim")!.slice("claim=".length), get("rev"), get("date"), ...rest].filter(Boolean).join(" | ")}]`;
+    }),
+  ].join("\n");
+
 describe("r11 M-b self-written internal boundary tests (handoff gate #8)", () => {
   test("Gate 8.1: none of the four tools ever provision on blank, revoked, or unavailable workspaces", () => {
     const s = makeSandbox("no-provision");
@@ -255,7 +269,7 @@ describe("r11 M-b self-written internal boundary tests (handoff gate #8)", () =>
     }
   });
 
-  test("Gate 8.3: ls_recall matches Codex hook byte-for-byte with rule + 1c checkpoint + refuted decision + 1d experience-state; ls_status returns experience only when both keys given", () => {
+  test("Gate 8.3: ls_recall matches Codex hook up to compact headers with rule + 1c checkpoint + refuted decision + 1d experience-state; ls_status returns experience only when both keys given", () => {
     const s = makeSandbox("full-parity");
     const caps = createTrustedHostCapabilities({ workspace: s.ws, authenticatedPrincipal: "owner" });
 
@@ -351,7 +365,8 @@ describe("r11 M-b self-written internal boundary tests (handoff gate #8)", () =>
       }),
     );
     const hookText = JSON.parse(hook.emission.stdout).hookSpecificOutput.additionalContext;
-    expect(mcpText).toBe(hookText);
+    // 0.4.0 (r11-040-spec.md 1.5): same content; MCP uses compact note headers after a defaults line.
+    expect(mcpText).toBe(compactOfHook(hookText));
 
     // ls_status: partial experience params omit experience; both params include experience.
     const partialStatus = callTool("ls_status", { experienceRevisionId: err.revisionId! }).result.structuredContent;

@@ -176,6 +176,7 @@ export interface CompileRequest {
   readonly softOptionalBudgetBytes?: number;
   readonly softTagTableMaxBytes?: number;
   readonly includeTagCatalogue?: boolean;
+  readonly compactRender?: boolean;
   readonly textPrefetch?: TextPrefetchConfig;
   readonly nowMs?: number;
 }
@@ -253,6 +254,7 @@ export type CompileResult =
       readonly recoveryRequired: boolean;
       readonly byteLength: number;
       readonly omittedCount: number;
+      readonly omittedClaimKeys?: readonly string[];
       readonly maskedRevisionIds: readonly string[];
       readonly readStatus?: "delivered" | "limited" | "unavailable";
       readonly readRevisionId?: string | null;
@@ -652,6 +654,70 @@ export function formatCompiledNoteSegmentHeader(segment: CompiledNoteSegment): s
   return `[${headerParts.join(" | ")}]`;
 }
 
+export const COMPACT_RECALL_DEFAULTS_LINE =
+  "Defaults unless marked: status=current, validity=supported_in_context, level=summary, scope=project, proof=user_decided.";
+
+export function compactRenderedNoteHeaderLine(firstLine: string): string {
+  if (!firstLine.startsWith("[status=") || !firstLine.endsWith("]")) {
+    return firstLine;
+  }
+  const inner = firstLine.slice(1, -1);
+  const rawParts = inner.split(" | ");
+  let claimVal: string | null = null;
+  let revPart: string | null = null;
+  let datePart: string | null = null;
+  let hasProof = false;
+  const extraParts: string[] = [];
+  for (let i = 0; i < rawParts.length; i += 1) {
+    const part = rawParts[i]!.trim();
+    if (part.length === 0) continue;
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) {
+      extraParts.push(part);
+      continue;
+    }
+    const key = part.slice(0, eqIdx);
+    const val = part.slice(eqIdx + 1);
+    if (key === "claim") {
+      if (claimVal === null) claimVal = val;
+    } else if (key === "rev") {
+      if (revPart === null) revPart = part;
+    } else if (key === "date") {
+      if (datePart === null) datePart = part;
+    } else if (key === "status" && val === "current") {
+      continue;
+    } else if (key === "validity" && val === "supported_in_context") {
+      continue;
+    } else if (key === "level" && val === "summary") {
+      continue;
+    } else if (key === "scope" && val === "project") {
+      continue;
+    } else if (key === "proof") {
+      hasProof = true;
+      if (val !== "user_decided") {
+        extraParts.push(part);
+      }
+    } else {
+      extraParts.push(part);
+    }
+  }
+  if (!hasProof) {
+    extraParts.push("proof=unrecorded");
+  }
+  const out: string[] = [];
+  if (claimVal !== null) out.push(claimVal);
+  if (revPart !== null) out.push(revPart);
+  if (datePart !== null) out.push(datePart);
+  for (let i = 0; i < extraParts.length; i += 1) {
+    out.push(extraParts[i]!);
+  }
+  return out.length > 0 ? `[${out.join(" | ")}]` : firstLine;
+}
+
+export function formatCompactNoteSegmentHeader(segment: CompiledNoteSegment): string {
+  return compactRenderedNoteHeaderLine(formatCompiledNoteSegmentHeader(segment));
+}
+
 interface SegmentRenderMeta {
   readonly createdAt?: number;
   readonly variantOf?: string;
@@ -782,8 +848,11 @@ function renderFromProjection(
   };
 }
 
-function estimateRenderedSegmentBytes(segment: CompiledNoteSegment): number {
-  const headerBytes = Buffer.byteLength(formatCompiledNoteSegmentHeader(segment), "utf8");
+function estimateRenderedSegmentBytes(segment: CompiledNoteSegment, compactRender = false): number {
+  const header = compactRender
+    ? formatCompactNoteSegmentHeader(segment)
+    : formatCompiledNoteSegmentHeader(segment);
+  const headerBytes = Buffer.byteLength(header, "utf8");
   if (segment.text.trim().length === 0) {
     return headerBytes;
   }
@@ -2501,14 +2570,53 @@ export class ScientistKernel {
       input: request.input,
     });
 
+    const compactRender = request.compactRender === true;
     const hasPromptInput = request.input.trim().length > 0;
     const promptRenderedOverhead = hasPromptInput
       ? Buffer.byteLength(request.input, "utf8") + 1
       : 0;
+    let nonNoteRenderedOverhead = 0;
+    if (compactRender) {
+      const nonNoteLines: string[] = [];
+      if (recoveryRequired || coverageGaps.length > 0) {
+        for (const gap of coverageGaps) {
+          const seqSpan =
+            gap.fromSeq !== undefined
+              ? `${gap.fromSeq}${gap.toSeq !== undefined && gap.toSeq !== gap.fromSeq ? `..${gap.toSeq}` : ""}`
+              : "unknown";
+          nonNoteLines.push(
+            `[recovery_gap | kind=${gap.kind} | seq=${seqSpan} | reason=${gap.reason}${gap.eventId ? ` | event=${gap.eventId}` : ""}]`,
+          );
+        }
+      }
+      for (const conflict of blockingConflicts) {
+        const proposalIds = conflict.proposals.map((p) => p.proposedRevision.revisionId).join(",");
+        nonNoteLines.push(
+          `[blocking_conflict | id=${conflict.conflictId} | scope=${encodeHeaderFieldValue(conflict.scope)} | claim=${formatHeaderClaimRef(conflict.claimKey, conflict.baseRevisionId)} | base=${conflict.baseRevisionId} | proposals=${proposalIds}]`,
+        );
+      }
+      for (const obj of unresolvedObjections) {
+        nonNoteLines.push(
+          `[unresolved_objection | event=${obj.eventId} | targets=${obj.matchingRevisionIds.join(",")}]\n${obj.text}`,
+        );
+      }
+      for (const p of serializedPending) {
+        if (p.intent === "observe" && !p.turnId) {
+          nonNoteLines.push(p.text);
+        } else {
+          nonNoteLines.push(
+            `[pending | intent=${p.intent} | seq=${p.sequence} | event=${p.eventId}${p.turnId ? ` | turn=${p.turnId}` : ""}]\n${p.text}`,
+          );
+        }
+      }
+      if (nonNoteLines.length > 0) {
+        nonNoteRenderedOverhead = Buffer.byteLength(nonNoteLines.join("\n"), "utf8") + 1;
+      }
+    }
 
     let usedRenderedNoteBytes = 0;
     for (let i = 0; i < mandatorySegments.length; i += 1) {
-      const segBytes = estimateRenderedSegmentBytes(mandatorySegments[i]!);
+      const segBytes = estimateRenderedSegmentBytes(mandatorySegments[i]!, compactRender);
       usedRenderedNoteBytes = i === 0 ? segBytes : usedRenderedNoteBytes + 1 + segBytes;
     }
 
@@ -2516,14 +2624,15 @@ export class ScientistKernel {
     const mandatoryBody = encode();
     const mandatoryRenderedBytes =
       mandatorySegments.length > 0
-        ? usedRenderedNoteBytes + promptRenderedOverhead
-        : hasPromptInput
-          ? Buffer.byteLength(request.input, "utf8")
-          : 0;
-    const mandatoryBytes = Math.max(
-      Buffer.byteLength(mandatoryBody, "utf8"),
-      mandatoryRenderedBytes,
-    );
+        ? usedRenderedNoteBytes + nonNoteRenderedOverhead + promptRenderedOverhead
+        : nonNoteRenderedOverhead > 0
+          ? nonNoteRenderedOverhead - 1 + promptRenderedOverhead
+          : hasPromptInput
+            ? Buffer.byteLength(request.input, "utf8")
+            : 0;
+    const mandatoryBytes = compactRender
+      ? mandatoryRenderedBytes
+      : Math.max(Buffer.byteLength(mandatoryBody, "utf8"), mandatoryRenderedBytes);
     if (mandatoryBytes > request.budgetBytes) {
       return {
         status: "mandatory_overflow",
@@ -2559,6 +2668,8 @@ export class ScientistKernel {
     }
 
     let omittedCount = 0;
+    const omittedCandidateRefs: { readonly revId: string; readonly claimRef: string }[] = [];
+    const seenOmittedRevIds = new Set<string>();
     let textPrefetchUsedBytes = 0;
     let textPrefetchAddedCount = 0;
     let textPrefetchStoppedByBudget = false;
@@ -2621,13 +2732,19 @@ export class ScientistKernel {
         for (const level of candidateLevels) {
           const segment = hydrate(candidate.entry, candidate.lc, level, relMeta);
           if (!segment) continue;
-          const segRenderedBytes = estimateRenderedSegmentBytes(segment);
+          const segRenderedBytes = estimateRenderedSegmentBytes(segment, compactRender);
           const projectedRenderedBytes =
             totalPlacedSoFar === 0 ? segRenderedBytes : usedRenderedNoteBytes + 1 + segRenderedBytes;
-          if (effectiveSoftLimit !== null && projectedRenderedBytes > effectiveSoftLimit) {
+          if (
+            effectiveSoftLimit !== null &&
+            projectedRenderedBytes + nonNoteRenderedOverhead > effectiveSoftLimit
+          ) {
             continue;
           }
-          if (projectedRenderedBytes + promptRenderedOverhead > request.budgetBytes) {
+          if (
+            projectedRenderedBytes + nonNoteRenderedOverhead + promptRenderedOverhead >
+            request.budgetBytes
+          ) {
             continue;
           }
           const segTextBytes = candidate.isTextOnly ? Buffer.byteLength(segment.text, "utf8") : 0;
@@ -2639,7 +2756,7 @@ export class ScientistKernel {
             break;
           }
           historySegments.push(segment);
-          if (Buffer.byteLength(encode(), "utf8") <= request.budgetBytes) {
+          if (compactRender || Buffer.byteLength(encode(), "utf8") <= request.budgetBytes) {
             placed = true;
             markPlaced(segment.revisionId);
             if (relMeta.variantParentRevId !== undefined) {
@@ -2671,6 +2788,13 @@ export class ScientistKernel {
 
       if (!placed) {
         omittedCount += 1;
+        if (!seenOmittedRevIds.has(revId)) {
+          seenOmittedRevIds.add(revId);
+          omittedCandidateRefs.push({
+            revId,
+            claimRef: formatHeaderClaimRef(candidate.entry.claimKey, revId),
+          });
+        }
         failedFoldSources.add(revId);
         let fallbackPlacedTextOnly = false;
         if (deferFoldFallback) {
@@ -2729,13 +2853,16 @@ export class ScientistKernel {
             if (!candidateSeg) continue;
             const projectedRenderedBytes =
               usedRenderedNoteBytes +
-              estimateRenderedSegmentBytes(candidateSeg) -
-              estimateRenderedSegmentBytes(original);
-            if (projectedRenderedBytes + promptRenderedOverhead > request.budgetBytes) {
+              estimateRenderedSegmentBytes(candidateSeg, compactRender) -
+              estimateRenderedSegmentBytes(original, compactRender);
+            if (
+              projectedRenderedBytes + nonNoteRenderedOverhead + promptRenderedOverhead >
+              request.budgetBytes
+            ) {
               continue;
             }
             mandatorySegments[upgrade.index] = candidateSeg;
-            if (Buffer.byteLength(encode(), "utf8") <= request.budgetBytes) {
+            if (compactRender || Buffer.byteLength(encode(), "utf8") <= request.budgetBytes) {
               usedRenderedNoteBytes = projectedRenderedBytes;
               for (const m of upgrade.explicitMatches) {
                 if (RECALL_LEVEL_RANK[level] >= RECALL_LEVEL_RANK[m.level]) {
@@ -2789,9 +2916,13 @@ export class ScientistKernel {
           variantOf: formatHeaderClaimRef(parentClaimKey, vpRevId),
         };
         const deltaRendered =
-          estimateRenderedSegmentBytes(annotated) - estimateRenderedSegmentBytes(seg);
+          estimateRenderedSegmentBytes(annotated, compactRender) -
+          estimateRenderedSegmentBytes(seg, compactRender);
         const projectedRenderedBytes = usedRenderedNoteBytes + deltaRendered;
-        if (projectedRenderedBytes + promptRenderedOverhead > request.budgetBytes) {
+        if (
+          projectedRenderedBytes + nonNoteRenderedOverhead + promptRenderedOverhead >
+          request.budgetBytes
+        ) {
           continue;
         }
         if (!isMandatoryList && softOptionalCap !== null) {
@@ -2799,12 +2930,12 @@ export class ScientistKernel {
             mandatorySegments.length + historySegments.length <= 1
               ? softOptionalCap
               : Math.max(0, softOptionalCap - softTagTableReserve);
-          if (projectedRenderedBytes > softLimit) {
+          if (projectedRenderedBytes + nonNoteRenderedOverhead > softLimit) {
             continue;
           }
         }
         segments[i] = annotated;
-        if (Buffer.byteLength(encode(), "utf8") <= request.budgetBytes) {
+        if (compactRender || Buffer.byteLength(encode(), "utf8") <= request.budgetBytes) {
           usedRenderedNoteBytes = projectedRenderedBytes;
           placedVariantParentRevId.set(seg.revisionId, vpRevId);
         } else {
@@ -2890,6 +3021,17 @@ export class ScientistKernel {
       revisionId: seg.revisionId,
     }));
 
+    const omittedClaimKeys: string[] = [];
+    const seenOmittedClaimRefs = new Set<string>();
+    for (let i = 0; i < omittedCandidateRefs.length; i += 1) {
+      const item = omittedCandidateRefs[i]!;
+      if (placedRevIds.has(item.revId) || seenOmittedClaimRefs.has(item.claimRef)) {
+        continue;
+      }
+      seenOmittedClaimRefs.add(item.claimRef);
+      omittedClaimKeys.push(item.claimRef);
+    }
+
     return {
       status: "ready",
       packetId,
@@ -2898,6 +3040,7 @@ export class ScientistKernel {
       recoveryRequired,
       byteLength: Buffer.byteLength(finalBody, "utf8"),
       omittedCount,
+      ...(omittedClaimKeys.length > 0 ? { omittedClaimKeys } : {}),
       maskedRevisionIds: [...maskedRevisionIds],
       ...(request.read
         ? {

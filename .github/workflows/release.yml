@@ -163,6 +163,7 @@ jobs:
           IS_DRAFT="$(gh release view "${GITHUB_REF_NAME}" --json isDraft -q .isDraft 2>/dev/null || echo "absent")"
           if [ "$IS_DRAFT" = "true" ]; then
             gh release upload "${GITHUB_REF_NAME}" learning-scientist-* SHA256SUMS --clobber
+            gh release edit "${GITHUB_REF_NAME}" "${NOTES_FLAG[@]}"
           elif [ "$IS_DRAFT" = "absent" ]; then
             gh release create "${GITHUB_REF_NAME}" learning-scientist-* SHA256SUMS \
               --title "${GITHUB_REF_NAME}" \

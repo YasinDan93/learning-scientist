@@ -55,6 +55,7 @@ export interface HostCompileTurnPayload {
   readonly softOptionalBudgetBytes?: number;
   readonly softTagTableMaxBytes?: number;
   readonly includeTagCatalogue?: boolean;
+  readonly compactRender?: boolean;
   /** Untrusted payload fields checked for spoofing / privilege escalation attempts (H06). */
   readonly claimedPrincipal?: string;
   readonly fabricatedApproval?: boolean;
@@ -232,6 +233,7 @@ export class SimulatedHostAdapter {
         ? { softTagTableMaxBytes: payload.softTagTableMaxBytes }
         : {}),
       ...(payload.includeTagCatalogue === true ? { includeTagCatalogue: true } : {}),
+      ...(payload.compactRender === true ? { compactRender: true } : {}),
       nowMs,
     });
 
@@ -254,6 +256,7 @@ export class SimulatedHostAdapter {
       ...(payload.softTagTableMaxBytes !== undefined
         ? { softTagTableMaxBytes: payload.softTagTableMaxBytes }
         : {}),
+      ...(payload.compactRender === true ? { compactRender: true } : {}),
       turnId: payload.turnId ?? null,
       budgetBytes: payload.budgetBytes,
     });

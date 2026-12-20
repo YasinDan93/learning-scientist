@@ -26,6 +26,7 @@ import {
   NO_AUTHORIZED_NOTEBOOK_HINT,
   readOnlyGate,
   runRecallPipeline,
+  type RecallQueryItem,
 } from "../session/recall-pipeline.ts";
 import { listWorkspaceTagCatalogue } from "../session/reopen-and-host-turn.ts";
 import { defaultLearningStorageRoot, withLearningStorage } from "../session/storage-locator.ts";
@@ -90,8 +91,9 @@ export type ValidatedToolCall =
   | {
       readonly name: "ls_recall";
       readonly args: {
-        readonly query: string;
+        readonly query?: string;
         readonly tags?: readonly string[];
+        readonly queries?: readonly RecallQueryItem[];
         readonly expand?: string;
         readonly expandKeys?: readonly string[];
       };
@@ -128,16 +130,25 @@ export const MCP_TOOLS = [
   {
     name: "ls_recall" as const,
     description:
-      "Recall project memory, checkpoints, and cautions relevant to a task query. Query with a few short keywords (identifiers, file types, topic words), also in the language the notes use. To read full detail, pass every claimKey you need in one call as expandKeys (up to 8). Every response appends a tag table of retrievable tags in this notebook when budget permits; if nothing relevant came back, pick fitting tags from the tag table (even in another language) and call ls_recall again with tags (or run learning-scientist recall from the command line).",
-    inputSchema: objS(
-      {
-        query: strS(4096),
-        tags: { type: "array", maxItems: 16, items: strS(64) },
-        expand: strS(256),
-        expandKeys: { type: "array", maxItems: 8, items: strS(256) },
+      "Recall project memory, checkpoints, and cautions relevant to one or more lookups. Before processing a batch of instructions, put what you need to look up for each target into queries (up to 8 {query, tags?} items) in one call instead of calling ls_recall repeatedly; for a single lookup, pass query (and optional tags). Query with a few short keywords (identifiers, topic words), also in the language the notes use. To read full detail, pass every claimKey you need in one call as expandKeys (up to 8). A tag table of retrievable tags is appended when using a single query or when any item in queries has no match (omitted when every item in queries matches); if something missed, pick fitting tags from the tag table (even in another language) and call ls_recall again with tags (or run learning-scientist recall from the command line).",
+    inputSchema: objS({
+      query: strS(4096),
+      tags: { type: "array", maxItems: 16, items: strS(64) },
+      queries: {
+        type: "array",
+        minItems: 1,
+        maxItems: 8,
+        items: objS(
+          {
+            query: strS(4096),
+            tags: { type: "array", maxItems: 16, items: strS(64) },
+          },
+          ["query"],
+        ),
       },
-      ["query"],
-    ),
+      expand: strS(256),
+      expandKeys: { type: "array", maxItems: 8, items: strS(256) },
+    }),
     annotations: { readOnlyHint: true, destructiveHint: false },
   },
   {
@@ -244,7 +255,8 @@ export function listMcpTools(binding: LearningMcpWorkspaceBinding | null): reado
   ];
 }
 
-const RECALL_KEYS = new Set(["query", "tags", "expand", "expandKeys"]);
+const RECALL_KEYS = new Set(["query", "tags", "queries", "expand", "expandKeys"]);
+const RECALL_QUERY_ITEM_KEYS = new Set(["query", "tags"]);
 const TAGS_KEYS = new Set(["offset"]);
 const RAW_ADD_KEYS = new Set(["kind", "text", "tags", "pointer"]);
 const CONSOLIDATE_KEYS = new Set(["maxRawItems"]);
@@ -334,9 +346,21 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
   if (name === "ls_recall") {
     const bad = unknownKeyOf(args, RECALL_KEYS);
     if (bad !== null) return invalid(`unknown argument ${bad}`);
-    if (!validStr(args.query, 4096)) return invalid("query must be 1..4096 chars");
+    const hasQuery = hasOwn(args, "query");
+    const hasQueries = hasOwn(args, "queries");
+    if (!hasQuery && !hasQueries) {
+      return invalid("either query or queries is required");
+    }
+    let query: string | undefined;
+    if (hasQuery) {
+      if (!validStr(args.query, 4096)) return invalid("query must be 1..4096 chars");
+      query = args.query;
+    }
     let tags: string[] | undefined;
     if (hasOwn(args, "tags")) {
+      if (!hasQuery) {
+        return invalid("tags requires query; pass per-item tags inside queries");
+      }
       if (!Array.isArray(args.tags) || args.tags.length > 16) return invalid("tags must be <= 16 items");
       tags = [];
       for (const item of args.tags) {
@@ -345,6 +369,42 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
           return invalid("tags contains disallowed control characters or internal markers");
         }
         tags.push(item);
+      }
+    }
+    let queries: RecallQueryItem[] | undefined;
+    if (hasQueries) {
+      if (!Array.isArray(args.queries) || args.queries.length < 1 || args.queries.length > 8) {
+        return invalid("queries must be an array of 1..8 items");
+      }
+      queries = [];
+      for (const rawItem of args.queries) {
+        if (!isObj(rawItem)) return invalid("each queries item must be an object");
+        const badItemKey = unknownKeyOf(rawItem, RECALL_QUERY_ITEM_KEYS);
+        if (badItemKey !== null) return invalid(`unknown argument queries[].${badItemKey}`);
+        if (!validStr(rawItem.query, 4096)) {
+          return invalid("each queries[].query must be 1..4096 chars");
+        }
+        let itemTags: string[] | undefined;
+        if (hasOwn(rawItem, "tags")) {
+          if (!Array.isArray(rawItem.tags) || rawItem.tags.length > 16) {
+            return invalid("each queries[].tags must be <= 16 items");
+          }
+          itemTags = [];
+          for (const t of rawItem.tags) {
+            if (!validStr(t, 64)) return invalid("each tag must be 1..64 chars");
+            if (hasForbiddenProposalText(t, false)) {
+              return invalid("tags contains disallowed control characters or internal markers");
+            }
+            itemTags.push(t);
+          }
+        }
+        queries.push({
+          query: rawItem.query,
+          ...(itemTags !== undefined ? { tags: itemTags } : {}),
+        });
+      }
+      if (hasQuery && queries.length + 1 > 8) {
+        return invalid("combined query and queries must be <= 8 items");
       }
     }
     let expand: string | undefined;
@@ -390,8 +450,9 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
       call: {
         name,
         args: {
-          query: args.query,
+          ...(query !== undefined ? { query } : {}),
           ...(tags !== undefined ? { tags } : {}),
+          ...(queries !== undefined ? { queries } : {}),
           ...(expand !== undefined ? { expand } : {}),
           ...(expandKeys !== undefined ? { expandKeys } : {}),
         },
@@ -742,16 +803,33 @@ export function executeValidatedToolCall(call: ValidatedToolCall, ctx: McpToolEx
         return jsonToolResult({ ...res });
       }
       if (call.name === "ls_recall") {
+        const effectiveQueries: readonly RecallQueryItem[] | undefined =
+          call.args.queries !== undefined
+            ? call.args.query !== undefined
+              ? [
+                  {
+                    query: call.args.query,
+                    ...(call.args.tags !== undefined ? { tags: call.args.tags } : {}),
+                  },
+                  ...call.args.queries,
+                ]
+              : call.args.queries
+            : undefined;
         const recalled = runRecallPipeline({
           workspace: ctx.binding.path,
           principal: ctx.binding.authenticatedPrincipal,
-          query: call.args.query,
-          ...(call.args.tags !== undefined ? { tags: call.args.tags } : {}),
+          ...(effectiveQueries !== undefined
+            ? { queries: effectiveQueries }
+            : {
+                query: call.args.query ?? "",
+                ...(call.args.tags !== undefined ? { tags: call.args.tags } : {}),
+              }),
           ...(call.args.expand !== undefined ? { expand: call.args.expand } : {}),
           ...(call.args.expandKeys !== undefined ? { expandKeys: call.args.expandKeys } : {}),
           ...(ctx.binding.contextBudgetBytes !== undefined
             ? { budgetBytes: ctx.binding.contextBudgetBytes }
             : {}),
+          compact: true,
           consolidationThresholds: ctx.binding.consolidation ?? DEFAULT_CONSOLIDATION_THRESHOLDS,
           deliveryPrefix: "mcp",
           nowMs,

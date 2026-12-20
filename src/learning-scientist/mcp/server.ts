@@ -17,7 +17,7 @@ import {
 } from "./tools.ts";
 
 export const SERVER_NAME = "learning-scientist-mcp";
-export const SERVER_VERSION = "0.3.1";
+export const SERVER_VERSION = "0.4.0";
 export const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 export const SUPPORTED_PROTOCOL_VERSIONS = [
   "2025-11-25",
@@ -28,7 +28,7 @@ export const SUPPORTED_PROTOCOL_VERSIONS = [
 
 const SUPPORTED_VERSION_SET = new Set<string>(SUPPORTED_PROTOCOL_VERSIONS);
 const SERVER_INSTRUCTIONS =
-  "Call ls_recall at task start (it ends with a tag table; if nothing relevant came back, call it again with tags picked from the table). To read full detail, pass every claimKey you need in one call as expandKeys. Recall results already carry trust status. Use ls_propose for unverified proposals.";
+  "Call ls_recall at task start. Before processing a batch of instructions, put what you need to look up for each target into queries in a single ls_recall call (up to 8 {query, tags?} items). When any query misses or when using a single query, a tag table is appended so you can retry with tags picked from it. To read full detail, pass every claimKey you need in one call as expandKeys. Recall results already carry trust status. Use ls_propose for unverified proposals.";
 
 export type LearningMcpServerState = "ready" | "config_invalid" | "workspace_not_bound";
 
