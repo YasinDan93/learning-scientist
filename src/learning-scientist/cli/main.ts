@@ -42,6 +42,10 @@ import {
   runReviewUndoCommand,
 } from "./review.ts";
 import {
+  runSelfInstallCommand,
+  runUpdateCommand,
+} from "./self-update.ts";
+import {
   DEFAULT_AGY_STATE_MAX_AGE_DAYS,
   DEFAULT_AUDIT_MAX_BYTES,
   MIN_AGY_STATE_MAX_AGE_DAYS,
@@ -49,7 +53,7 @@ import {
   runTrimCommand,
 } from "./trim.ts";
 
-export const LEARNING_SCIENTIST_VERSION = "0.4.1";
+export const LEARNING_SCIENTIST_VERSION = "0.5.0";
 
 export interface LearningScientistCliInput {
   readonly argv: readonly string[];
@@ -59,6 +63,7 @@ export interface LearningScientistCliInput {
   readonly now?: () => number;
   readonly confirm?: ConfirmFn;
   readonly platform?: string;
+  readonly selfPath?: string;
 }
 
 export interface LearningScientistCliResult {
@@ -70,6 +75,8 @@ export interface LearningScientistCliResult {
 const USAGE_TEXT = [
   "usage: learning-scientist <command> [options]",
   "  version | --version",
+  "  update",
+  "  self-install",
   "  hook <claude-code|codex|agy> [hook-args...]",
   "  install --host <H> --workspace <W> --principal <P> --host-version <V> [--agy-data-dir <D>] [--bin <B>] [--apply]",
   "  install --host mcp --workspace <W> --principal <P> [--bin <B>] [--apply]",
@@ -203,6 +210,30 @@ export function runLearningScientistCli(
       return usageError();
     }
     return { exitCode: 0, stdout: versionText(), stderr: "" };
+  }
+
+  if (cmd === "update") {
+    if (rest.length > 0) {
+      return usageError();
+    }
+    return runUpdateCommand({
+      env: input.env,
+      ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
+      ...(input.platform !== undefined ? { platform: input.platform } : {}),
+    });
+  }
+
+  if (cmd === "self-install") {
+    if (rest.length > 0) {
+      return usageError();
+    }
+    return runSelfInstallCommand({
+      currentVersion: LEARNING_SCIENTIST_VERSION,
+      ...(input.selfPath !== undefined ? { selfPath: input.selfPath } : {}),
+      env: input.env,
+      ...(input.confirm !== undefined ? { confirm: input.confirm } : {}),
+      ...(input.platform !== undefined ? { platform: input.platform } : {}),
+    });
   }
 
   if (cmd === "hook") {

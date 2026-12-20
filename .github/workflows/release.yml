@@ -38,10 +38,12 @@ jobs:
           TAG_VER="${GITHUB_REF_NAME#v}"
           BASE_VER="${TAG_VER%%-*}"
           PKG_VER="$(node -p "require('./package.json').version")"
+          NPM_VER="$(node -p "require('./npm/learning-scientist/package.json').version")"
           CLI_VER="$(bun src/learning-scientist/cli/main.ts --version | head -n 1 | cut -d' ' -f2)"
-          echo "tag=${GITHUB_REF_NAME} base=${BASE_VER} pkg=${PKG_VER} cli=${CLI_VER}"
+          echo "tag=${GITHUB_REF_NAME} base=${BASE_VER} pkg=${PKG_VER} npm=${NPM_VER} cli=${CLI_VER}"
           test -n "$BASE_VER"
           test "$BASE_VER" = "$PKG_VER"
+          test "$BASE_VER" = "$NPM_VER"
           test "$BASE_VER" = "$CLI_VER"
 
       - name: Install dependencies

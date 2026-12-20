@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 - 2026-12-20
+
+### Added
+
+- **npm package distribution** (`npm/learning-scientist/` and `npm/build-packages.mjs`): main `learning-scientist` Node launcher package plus five optional platform packages (`darwin-arm64`, `darwin-x64`, `linux-arm64`, `linux-x64`, `windows-x64`) with no npm lifecycle scripts (npm publishing is performed manually, not in `release.yml`).
+- **`learning-scientist update` and `self-install`**: manual upgrade via `npm install -g learning-scientist@latest` (requires both the main package and platform packages on npm) followed by atomic replacement of `~/.learning-scientist/bin/learning-scientist` (`self-install`) so existing hook and host configs remain byte-for-byte unchanged. `self-install` refuses coding-agent environments, requires terminal confirmation unless invoked by a confirmed `update`, and rejects symlinked target paths before probing or writing. `update` is the only command that accesses the network.
+
+### Fixed
+
+- **Strict UTF-8 validation on host configs**: `install` and `uninstall` validate existing host configs as strict UTF-8 before writing or backing up, leaving non-UTF-8 files untouched.
+- **Lossless JSON preservation check**: `install` and `uninstall` verify that untouched JSON values (exact decimal numbers, no duplicate keys, prototype-safe keys) remain identical before rewriting existing host JSON configs or `mcp.json`.
+- **Reinstalls preserve project config settings and `agyDataDir`**: re-running `install --apply` merges into existing hook project configs (preserving `contextBudgetBytes`, `tagTable`, `textPrefetch`, `auditLog`, `storageRoot`, and an existing `agyDataDir` unless `--agy-data-dir` is explicitly given) and refuses invalid or unfaithful existing project configs without modifying any files.
+- **Codex MCP server registration survives hook reinstalls**: non-hook TOML tables (such as `[mcp_servers.learning-scientist]` inserted by `codex mcp add` before `# <<< learning-scientist`) are preserved outside the managed hook block when `install --host codex --apply` or `uninstall --host codex --apply` runs.
+
+### Changed
+
+- No storage schema change, no hook config content change, and no change to the rules text.
+
 ## 0.4.1 - 2026-12-20
 
 ### Fixed

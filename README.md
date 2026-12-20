@@ -11,7 +11,7 @@ It stores verified project rules, decisions, execution receipts, and worked-erro
 | Platform | CLI & MCP | Host Hooks | Standalone Binary Status |
 |---|---|---|---|
 | macOS | Supported | Supported (Claude Code, Codex, AGY) | `darwin-arm64` verified locally; `darwin-x64` cross-compiled |
-| Linux | Supported | Supported (Claude Code, Codex, AGY) | `linux-x64` and `linux-arm64` cross-compiled; not yet verified on a real Linux machine |
+| Linux | Supported | Supported (Claude Code, Codex, AGY — hooks not yet verified with real tools on Linux) | `linux-x64` and `linux-arm64` cross-compiled; not yet verified on a real Linux machine |
 | Windows | Supported (`install --host mcp`) | Not supported (`hooks_unsupported_on_windows`) | Windows 11 MCP route tested with dsh and opencode; VS Code configuration has not been tested |
 
 ## Two Ways to Use It
@@ -28,9 +28,9 @@ It stores verified project rules, decisions, execution receipts, and worked-erro
 
 - **Local only**: runs completely on your machine and uploads nothing.
 - **No reading by default**: blank workspaces are never provisioned or read automatically by hooks, `doctor`, or `proposals list`.
-- **AGY exception**: once you install the AGY hook for a workspace, on every turn after the first in a conversation the hook reads that conversation's transcript from the AGY data directory even if the workspace is blank or revoked; anything read while unauthorized is never saved, never injected, and never imported retroactively if you authorize later (see [Known Limitations](#known-limitations-v040)).
+- **AGY exception**: once you install the AGY hook for a workspace, on every turn after the first in a conversation the hook reads that conversation's transcript from the AGY data directory even if the workspace is blank or revoked; anything read while unauthorized is never saved, never injected, and never imported retroactively if you authorize later (see [Known Limitations](#known-limitations-v050)).
 - **Explicit folder authorization**: each workspace requires an explicit owner grant (created on your first confirmed `learning-scientist remember`) before memory is written or injected.
-- **Zero telemetry**: no background network calls or external model calls.
+- **Zero telemetry**: no background network calls, no automatic update checks, and no external model calls. `learning-scientist update` is the only command that accesses the network (the npm registry, only when you run and confirm it manually).
 
 ## Supported Hosts & Version Ranges (Hook Mode)
 
@@ -52,11 +52,28 @@ learning-scientist --version
 
 ## Installation
 
+### Quick Install (npm + `self-install` + `update`)
+
+```sh
+npm install -g learning-scientist
+learning-scientist self-install   # copy binary to ~/.learning-scientist/bin/learning-scientist
+learning-scientist update         # upgrade later
+```
+
+- `npm install -g learning-scientist` installs a small Node launcher and the prebuilt binary for your platform via `optionalDependencies` (no npm lifecycle/install scripts).
+- `learning-scientist self-install` (run in your own interactive terminal) atomically places the executable at `~/.learning-scientist/bin/learning-scientist` (Windows: `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`).
+- **Next steps after `self-install`**: follow Option A (MCP-only) or Option B (host hooks) below and pass `--bin ~/.learning-scientist/bin/learning-scientist` (Windows: `--bin %USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`) to `learning-scientist install`, then configure your host's MCP server registration and copy `templates/mcp/rules.md` into your client/project rules manually (same as 0.4.1).
+- `learning-scientist update` asks for confirmation, runs `npm install -g learning-scientist@latest`, and atomically replaces `~/.learning-scientist/bin/learning-scientist` (`self-install`). Existing hook and host configs stay byte-for-byte unchanged, so tools do not need to be re-installed or re-trusted. `update` relies on both the main `learning-scientist` package and the platform binary packages being published on npm.
+- **Linux notes**: install Node, npm, and your coding tools inside the same Linux environment, and keep projects and notebooks on Linux's native filesystem rather than shared folders or `/mnt/c` (SQLite WAL is unreliable on cross-OS mounts). Linux hooks have not yet been verified with real tools (automated tests only so far).
+
+### Standalone Binary or From Source
+
 1. Download the standalone binary for your platform (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, or `windows-x64`) and place it at:
    - POSIX: `~/.learning-scientist/bin/learning-scientist` (`chmod +x`)
    - Windows: `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`
+   - Or run `<downloaded-binary> self-install` to place it there atomically.
    - Add `~/.learning-scientist/bin` to your `PATH` (for example, `export PATH="$HOME/.learning-scientist/bin:$PATH"`), or invoke it by full path; examples below assume it is on your `PATH`.
-   - Run from source: Bun `>= 1.3.14` (`bun src/learning-scientist/cli/main.ts ...`) or Node.js `>= 22.18` (`node src/learning-scientist/cli/main.ts ...`); installation via npm is not supported.
+   - Run from source: Bun `>= 1.3.14` (`bun src/learning-scientist/cli/main.ts ...`) or Node.js `>= 22.18` (`node src/learning-scientist/cli/main.ts ...`).
    - Build from source yourself: run `bun run build`; output binaries are written to `../learning-scientist-dist/` beside the source directory.
 
 ### Option A: MCP-Only Setup (macOS, Linux, Windows)
@@ -249,12 +266,16 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 ```
 
 - **Data locations** (under `~/.learning-scientist`, or `$LEARNING_SCIENTIST_HOME` when set):
+  - `bin/`: stable copy of the `learning-scientist` binary placed by `self-install`
   - `config/`: per-workspace hook configs and `mcp.json`
   - `logs/`: minimal JSONL hook and CLI audit logs (no prompt, command, output, or note bodies)
   - `state/`: per-conversation AGY cursor and fingerprint files
   - `workspaces/`: external SQLite notebooks and sidecars (`~/.learning-scientist/workspaces/`)
 
-## Known Limitations (v0.4.1)
+## Known Limitations (v0.5.0)
+
+- **Linux hooks not yet verified with real tools**: Linux hook integration is covered by automated tests, not yet verified against real Claude Code, Codex, or AGY installations on Linux.
+- **`update` requires npm packages to be published**: `learning-scientist update` depends on both the main `learning-scientist` package and the platform binary packages being published on npm.
 
 - **Transient lock-wait errors under concurrent writes**: if another process holds the notebook write lock for more than about 1.6 seconds, a concurrent call may return `storage_unavailable` or `busy_exhausted`; the notebook is intact and retrying the call succeeds.
 

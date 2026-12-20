@@ -11,7 +11,7 @@
 | 平台 | CLI 与 MCP | 宿主钩子 | 单文件二进制状态 |
 |---|---|---|---|
 | macOS | 支持 | 支持（Claude Code、Codex、AGY） | `darwin-arm64` 已本机验证；`darwin-x64` 为交叉编译 |
-| Linux | 支持 | 支持（Claude Code、Codex、AGY） | `linux-x64`、`linux-arm64` 二进制未经真机验证 |
+| Linux | 支持 | 支持（Claude Code、Codex、AGY；Linux 钩子尚未用真实工具验证） | `linux-x64`、`linux-arm64` 二进制未经真机验证 |
 | Windows | 支持（`install --host mcp`） | 暂不支持 Windows 钩子（`hooks_unsupported_on_windows`） | Windows 11 上的 MCP 路线已用 dsh 和 opencode 实测；VS Code 配置尚未实测 |
 
 ## 两种用法
@@ -28,9 +28,9 @@
 
 - **仅在本机运行**：所有存储、检索、校验与注入都在本机完成，不上传任何内容。
 - **默认不读取**：未授权的空白工作区不会被钩子、`doctor` 或 `proposals list` 自动读取或开通。
-- **AGY 例外**：为某个工作区安装 AGY 钩子后，即使该工作区是空白的或已撤销授权，钩子在同一会话的第二轮起每轮都会从 AGY 数据目录读取当前会话的记录；未授权期间读到的内容不保存、不注入，以后授权了也不会补收（详见[已知限制](#已知限制v040)）。
+- **AGY 例外**：为某个工作区安装 AGY 钩子后，即使该工作区是空白的或已撤销授权，钩子在同一会话的第二轮起每轮都会从 AGY 数据目录读取当前会话的记录；未授权期间读到的内容不保存、不注入，以后授权了也不会补收（详见[已知限制](#已知限制v050)）。
 - **需由用户主动授权文件夹**：必须由用户通过确认后的首条 `learning-scientist remember` 显式授权工作区，才会写入或注入记忆。
-- **零遥测**：不发起后台网络请求，也不触发外部模型调用。
+- **零遥测、无后台联网**：不发起后台网络请求、无自动更新检查，也不触发外部模型调用。`learning-scientist update` 是唯一联网的命令（仅在你手动运行并确认后访问 npm 官方源）。
 
 ## 支持的宿主与兼容版本区间（钩子模式）
 
@@ -52,11 +52,28 @@ learning-scientist --version
 
 ## 安装
 
+### 快速安装（npm + `self-install` + `update`）
+
+```sh
+npm install -g learning-scientist
+learning-scientist self-install   # 将程序复制到 ~/.learning-scientist/bin/learning-scientist
+learning-scientist update         # 以后升级
+```
+
+- `npm install -g learning-scientist` 安装一个轻量 Node 启动脚本，并通过 `optionalDependencies` 按系统安装对应平台二进制（不含任何 npm 安装脚本）。
+- `learning-scientist self-install`（需在你自己的交互式终端运行）将可执行文件原子复制到固定位置 `~/.learning-scientist/bin/learning-scientist`（Windows 为 `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`）。
+- **接入步骤**：完成 `self-install` 后，按下方“方式一（仅 MCP 模式）”或“方式二（宿主钩子）”执行既有 `learning-scientist install` 命令并指定 `--bin ~/.learning-scientist/bin/learning-scientist`（Windows 为 `--bin %USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`）；MCP 服务登记与规则文本（`templates/mcp/` 与 `templates/mcp/rules.md`）沿用 0.4.1 的手动方式配置。
+- `learning-scientist update` 经确认后执行 `npm install -g learning-scientist@latest`，再由新版本执行 `self-install` 原子替换 `~/.learning-scientist/bin/learning-scientist`；升级前后所有钩子与宿主配置逐字节不变，无需重装或重新信任。`update` 依赖 npm 上主包 `learning-scientist` 与对应平台二进制包均已发布。
+- **Linux 说明**：请将 Node、npm 与所用编程工具安装在同一个 Linux 环境中，并将项目和笔记本放在 Linux 原生文件系统，不要放在共享文件夹或 `/mnt/c`（SQLite WAL 在跨系统挂载上不可靠）。Linux 钩子目前仅有自动化测试，尚未用真实工具验证。
+
+### 单文件二进制或从源码运行
+
 1. 下载对应平台的单文件二进制（`darwin-arm64`、`darwin-x64`、`linux-x64`、`linux-arm64` 或 `windows-x64`），放到：
    - macOS / Linux：`~/.learning-scientist/bin/learning-scientist`（赋予可执行权限 `chmod +x`）
    - Windows：`%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`
+   - 也可运行 `<下载的二进制> self-install` 原子复制到上述固定位置。
    - 将 `~/.learning-scientist/bin` 加入 `PATH`（例如 `export PATH="$HOME/.learning-scientist/bin:$PATH"`），或使用完整路径调用；下文示例假定它已在 `PATH` 中。
-   - 从源码运行：Bun `>= 1.3.14`（`bun src/learning-scientist/cli/main.ts ...`）或 Node.js `>= 22.18`（`node src/learning-scientist/cli/main.ts ...`）；不支持通过 npm 安装。
+   - 从源码运行：Bun `>= 1.3.14`（`bun src/learning-scientist/cli/main.ts ...`）或 Node.js `>= 22.18`（`node src/learning-scientist/cli/main.ts ...`）。
    - 自行构建：运行 `bun run build`，产物将写到源码目录旁边的 `../learning-scientist-dist/`。
 
 ### 方式一：仅 MCP 模式安装（macOS、Linux、Windows）
@@ -251,12 +268,16 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 ```
 
 - **数据存放位置**（默认位于 `~/.learning-scientist`，设置 `LEARNING_SCIENTIST_HOME` 时取该路径）：
+  - `bin/`：由 `self-install` 放置的固定位置可执行文件
   - `config/`：各工作区钩子配置与 `mcp.json`
   - `logs/`：最小钩子与 CLI 审计日志（不含提示词、命令、输出和笔记正文）
   - `state/`：AGY 会话游标与指纹状态
   - `workspaces/`：外置 SQLite 笔记本与附属状态文件（`~/.learning-scientist/workspaces/`）
 
-## 已知限制（v0.4.1）
+## 已知限制（v0.5.0）
+
+- **Linux 钩子尚未用真实工具验证**：Linux 上的宿主钩子目前仅有自动化测试，尚未在真实 Linux 环境下用真实 Claude Code、Codex 或 AGY 验证。
+- **`update` 依赖 npm 主包与平台包均已发布**：`learning-scientist update` 仅在 npm 上同时发布了主包 `learning-scientist` 与对应平台二进制包后方可完成升级。
 
 - **并发写入时的短暂锁等待报错**：另一个进程持有笔记本写锁超过约 1.6 秒时，并发调用可能返回 `storage_unavailable` 或 `busy_exhausted`；笔记本没有问题，重试即可。
 

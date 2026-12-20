@@ -2,6 +2,7 @@
 // Handles Claude Code JSON, Codex line-preserving TOML blocks, and AGY workspace hooks JSON.
 // Purely erasable TypeScript (Node & Bun compatible). Zero regex literals. Zero domain vocabulary.
 
+import { checkJsonPreservation, type JsonAstNode } from "./fs-write.ts";
 import type { SupportedHost } from "./paths.ts";
 
 export type HostConfigChange = "added" | "updated" | "removed" | "unchanged";
@@ -14,7 +15,10 @@ export type HostConfigTransformResult =
     }
   | {
       readonly ok: false;
-      readonly error: "host_config_unparseable" | "host_config_conflict";
+      readonly error:
+        | "host_config_unparseable"
+        | "host_config_conflict"
+        | "host_config_unfaithful_json";
     };
 
 const CLAUDE_EVENTS = ["UserPromptSubmit", "PostToolUse", "PostToolUseFailure"] as const;
@@ -116,6 +120,81 @@ function stripClaudeEventList(
   return { kept, hadOurs };
 }
 
+function isOwnedAstCommand(
+  obj: Extract<JsonAstNode, { readonly kind: "object" }>,
+  ownedSet: ReadonlySet<string>,
+): boolean {
+  const cmd = obj.entries.get("command");
+  return cmd !== undefined && cmd.kind === "string" && ownedSet.has(cmd.value);
+}
+
+function stripClaudeHooksAst(
+  root: JsonAstNode,
+  ownedSet: ReadonlySet<string>,
+): JsonAstNode {
+  if (root.kind !== "object") {
+    return root;
+  }
+  const hooksNode = root.entries.get("hooks");
+  if (hooksNode === undefined || hooksNode.kind !== "object") {
+    return root;
+  }
+
+  const nextHooks = new Map(hooksNode.entries);
+  for (const eventName of CLAUDE_EVENTS) {
+    const evNode = nextHooks.get(eventName);
+    if (evNode === undefined || evNode.kind !== "array") {
+      continue;
+    }
+    const keptGroups: JsonAstNode[] = [];
+    for (let i = 0; i < evNode.items.length; i += 1) {
+      const group = evNode.items[i]!;
+      if (group.kind !== "object") {
+        keptGroups.push(group);
+        continue;
+      }
+      if (isOwnedAstCommand(group, ownedSet)) {
+        continue;
+      }
+      const subHooks = group.entries.get("hooks");
+      if (subHooks !== undefined && subHooks.kind === "array") {
+        const remaining: JsonAstNode[] = [];
+        let groupHadOurs = false;
+        for (let j = 0; j < subHooks.items.length; j += 1) {
+          const item = subHooks.items[j]!;
+          if (item.kind === "object" && isOwnedAstCommand(item, ownedSet)) {
+            groupHadOurs = true;
+          } else {
+            remaining.push(item);
+          }
+        }
+        if (!groupHadOurs) {
+          keptGroups.push(group);
+        } else if (remaining.length > 0) {
+          const nextGroupEntries = new Map(group.entries);
+          nextGroupEntries.set("hooks", { kind: "array", items: remaining });
+          keptGroups.push({ kind: "object", entries: nextGroupEntries });
+        }
+        continue;
+      }
+      keptGroups.push(group);
+    }
+    if (keptGroups.length === 0) {
+      nextHooks.delete(eventName);
+    } else {
+      nextHooks.set(eventName, { kind: "array", items: keptGroups });
+    }
+  }
+
+  const nextRoot = new Map(root.entries);
+  if (nextHooks.size === 0) {
+    nextRoot.delete("hooks");
+  } else {
+    nextRoot.set("hooks", { kind: "object", entries: nextHooks });
+  }
+  return { kind: "object", entries: nextRoot };
+}
+
 function mergeClaudeHostConfig(
   rawText: string | null,
   command: string,
@@ -126,7 +205,11 @@ function mergeClaudeHostConfig(
     return parsedRes;
   }
   const parsed = parsedRes.obj;
-  if (parsed.hooks !== undefined && !isPlainObject(parsed.hooks)) {
+  if (
+    Object.prototype.hasOwnProperty.call(parsed, "hooks") &&
+    parsed.hooks !== undefined &&
+    !isPlainObject(parsed.hooks)
+  ) {
     return { ok: false, error: "host_config_conflict" };
   }
 
@@ -157,6 +240,13 @@ function mergeClaudeHostConfig(
   if (rawText !== null && nextText === rawText) {
     return { ok: true, nextText, change: "unchanged" };
   }
+  if (
+    rawText !== null &&
+    rawText.trim().length > 0 &&
+    !checkJsonPreservation(rawText, nextText, (root) => stripClaudeHooksAst(root, ownedSet)).ok
+  ) {
+    return { ok: false, error: "host_config_unfaithful_json" };
+  }
   return { ok: true, nextText, change: hadOurs ? "updated" : "added" };
 }
 
@@ -172,7 +262,7 @@ function removeClaudeHostConfig(
     return parsedRes;
   }
   const parsed = parsedRes.obj;
-  if (parsed.hooks === undefined) {
+  if (!Object.prototype.hasOwnProperty.call(parsed, "hooks") || parsed.hooks === undefined) {
     return { ok: true, nextText: rawText, change: "unchanged" };
   }
   if (!isPlainObject(parsed.hooks)) {
@@ -213,6 +303,12 @@ function removeClaudeHostConfig(
     nextObj.hooks = nextHooks;
   }
   const nextText = `${JSON.stringify(nextObj, null, 2)}\n`;
+  if (
+    rawText.trim().length > 0 &&
+    !checkJsonPreservation(rawText, nextText, (root) => stripClaudeHooksAst(root, ownedSet)).ok
+  ) {
+    return { ok: false, error: "host_config_unfaithful_json" };
+  }
   return { ok: true, nextText, change: "removed" };
 }
 
@@ -354,6 +450,39 @@ function buildCodexBlockRecords(ns: string, command: string): LineRecord[] {
   return lines.map((text) => ({ text, eol: "\n" }));
 }
 
+const CODEX_MANAGED_TABLE_HEADERS = new Set<string>([
+  "[[hooks.UserPromptSubmit]]",
+  "[[hooks.UserPromptSubmit.hooks]]",
+  "[[hooks.PostToolUse]]",
+  "[[hooks.PostToolUse.hooks]]",
+]);
+
+function extractForeignCodexTables(
+  records: readonly LineRecord[],
+  beginIdx: number,
+  endIdx: number,
+): LineRecord[] {
+  const rescued: LineRecord[] = [];
+  let inForeignTable = false;
+  for (let i = beginIdx + 1; i < endIdx; i += 1) {
+    const rec = records[i]!;
+    const trimmed = rec.text.trim();
+    if (trimmed.startsWith("[")) {
+      if (CODEX_MANAGED_TABLE_HEADERS.has(trimmed)) {
+        inForeignTable = false;
+      } else {
+        inForeignTable = true;
+        rescued.push(rec);
+      }
+      continue;
+    }
+    if (inForeignTable) {
+      rescued.push(rec);
+    }
+  }
+  return rescued;
+}
+
 function mergeCodexHostConfig(
   rawText: string | null,
   ns: string,
@@ -371,9 +500,11 @@ function mergeCodexHostConfig(
   const hadBlock = scan.beginIdx !== -1;
 
   if (hadBlock) {
+    const rescued = extractForeignCodexTables(records, scan.beginIdx, scan.endIdx);
     nextRecords = [
       ...records.slice(0, scan.beginIdx),
       ...block,
+      ...rescued,
       ...records.slice(scan.endIdx + 1),
     ];
   } else {
@@ -407,8 +538,10 @@ function removeCodexHostConfig(
   if (scan.beginIdx === -1) {
     return { ok: true, nextText: rawText, change: "unchanged" };
   }
+  const rescued = extractForeignCodexTables(records, scan.beginIdx, scan.endIdx);
   const nextRecords = [
     ...records.slice(0, scan.beginIdx),
+    ...rescued,
     ...records.slice(scan.endIdx + 1),
   ];
   return { ok: true, nextText: joinLineRecords(nextRecords), change: "removed" };
@@ -471,25 +604,71 @@ function stripAgyGroup(
   existingGroup: Record<string, unknown>,
   ownedSet: ReadonlySet<string>,
 ): Record<string, unknown> {
-  const cleaned: Record<string, unknown> = {};
+  const cleaned = Object.create(null) as Record<string, unknown>;
   for (const [key, val] of Object.entries(existingGroup)) {
     if (!Array.isArray(val)) {
       cleaned[key] = val;
       continue;
     }
     const kept: unknown[] = [];
+    let removedAny = false;
     for (let i = 0; i < val.length; i += 1) {
       const entry = val[i];
       if (isPlainObject(entry) && isOwnedCommand(entry.command, ownedSet)) {
+        removedAny = true;
         continue;
       }
       kept.push(entry);
     }
-    if (kept.length > 0) {
+    if (kept.length > 0 || (!removedAny && key !== "PreInvocation" && key !== "Stop")) {
       cleaned[key] = kept;
     }
   }
   return cleaned;
+}
+
+function stripAgyHooksAst(
+  root: JsonAstNode,
+  ownedSet: ReadonlySet<string>,
+): JsonAstNode {
+  if (root.kind !== "object") {
+    return root;
+  }
+  const groupNode = root.entries.get(AGY_GROUP_KEY);
+  if (groupNode === undefined || groupNode.kind !== "object") {
+    return root;
+  }
+
+  const nextGroup = new Map<string, JsonAstNode>();
+  for (const [key, val] of groupNode.entries) {
+    if (val.kind !== "array") {
+      nextGroup.set(key, val);
+      continue;
+    }
+    const kept: JsonAstNode[] = [];
+    let removedAny = false;
+    for (let i = 0; i < val.items.length; i += 1) {
+      const item = val.items[i]!;
+      if (item.kind === "object" && isOwnedAstCommand(item, ownedSet)) {
+        removedAny = true;
+        continue;
+      }
+      kept.push(item);
+    }
+    if (kept.length > 0) {
+      nextGroup.set(key, { kind: "array", items: kept });
+    } else if (!removedAny && key !== "PreInvocation" && key !== "Stop") {
+      nextGroup.set(key, val);
+    }
+  }
+
+  const nextRoot = new Map(root.entries);
+  if (nextGroup.size === 0) {
+    nextRoot.delete(AGY_GROUP_KEY);
+  } else {
+    nextRoot.set(AGY_GROUP_KEY, { kind: "object", entries: nextGroup });
+  }
+  return { kind: "object", entries: nextRoot };
 }
 
 function mergeAgyHostConfig(
@@ -503,7 +682,7 @@ function mergeAgyHostConfig(
   }
   const parsed = parsedRes.obj;
   let hadOurs = false;
-  let cleaned: Record<string, unknown> = {};
+  let cleaned: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
 
   if (Object.prototype.hasOwnProperty.call(parsed, AGY_GROUP_KEY)) {
     const existingGroup = parsed[AGY_GROUP_KEY];
@@ -528,10 +707,9 @@ function mergeAgyHostConfig(
 
   const priorPre = Array.isArray(cleaned.PreInvocation) ? cleaned.PreInvocation : [];
   const priorStop = Array.isArray(cleaned.Stop) ? cleaned.Stop : [];
-  const nextGroup: Record<string, unknown> = {
-    PreInvocation: [...priorPre, { type: "command", command: commands[0]!, timeout: 20 }],
-    Stop: [...priorStop, { type: "command", command: commands[1]!, timeout: 20 }],
-  };
+  const nextGroup = Object.create(null) as Record<string, unknown>;
+  nextGroup.PreInvocation = [...priorPre, { type: "command", command: commands[0]!, timeout: 20 }];
+  nextGroup.Stop = [...priorStop, { type: "command", command: commands[1]!, timeout: 20 }];
   for (const [key, val] of Object.entries(cleaned)) {
     if (key === "PreInvocation" || key === "Stop") {
       continue;
@@ -546,6 +724,13 @@ function mergeAgyHostConfig(
   const nextText = `${JSON.stringify(nextObj, null, 2)}\n`;
   if (rawText !== null && nextText === rawText) {
     return { ok: true, nextText, change: "unchanged" };
+  }
+  if (
+    rawText !== null &&
+    rawText.trim().length > 0 &&
+    !checkJsonPreservation(rawText, nextText, (root) => stripAgyHooksAst(root, ownedSet)).ok
+  ) {
+    return { ok: false, error: "host_config_unfaithful_json" };
   }
   return { ok: true, nextText, change: hadOurs ? "updated" : "added" };
 }
@@ -581,6 +766,12 @@ function removeAgyHostConfig(
     nextObj[AGY_GROUP_KEY] = cleaned;
   }
   const nextText = `${JSON.stringify(nextObj, null, 2)}\n`;
+  if (
+    rawText.trim().length > 0 &&
+    !checkJsonPreservation(rawText, nextText, (root) => stripAgyHooksAst(root, ownedSet)).ok
+  ) {
+    return { ok: false, error: "host_config_unfaithful_json" };
+  }
   return { ok: true, nextText, change: "removed" };
 }
 

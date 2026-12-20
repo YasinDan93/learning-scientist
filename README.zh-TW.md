@@ -11,7 +11,7 @@
 | 平台 | CLI 與 MCP | 宿主鉤子 | 單檔二進位狀態 |
 |---|---|---|---|
 | macOS | 支援 | 支援（Claude Code、Codex、AGY） | `darwin-arm64` 已本機驗證；`darwin-x64` 為交叉編譯 |
-| Linux | 支援 | 支援（Claude Code、Codex、AGY） | `linux-x64`、`linux-arm64` 二進位未經真機驗證 |
+| Linux | 支援 | 支援（Claude Code、Codex、AGY；Linux 鉤子尚未用真實工具驗證） | `linux-x64`、`linux-arm64` 二進位未經真機驗證 |
 | Windows | 支援（`install --host mcp`） | 暫不支援 Windows 鉤子（`hooks_unsupported_on_windows`） | Windows 11 上的 MCP 路線已用 dsh 和 opencode 實測；VS Code 設定尚未實測 |
 
 ## 兩種用法
@@ -28,9 +28,9 @@
 
 - **僅在本機執行**：所有儲存、檢索、校驗與注入皆在本機完成，不上傳任何內容。
 - **預設不讀取**：未授權的空白工作區不會被鉤子、`doctor` 或 `proposals list` 自動讀取或開通。
-- **AGY 例外**：為某個工作區安裝 AGY 鉤子後，即使該工作區是空白的或已撤銷授權，鉤子在同一對話的第二輪起每輪都會從 AGY 資料目錄讀取目前對話的紀錄；未授權期間讀到的內容不會儲存、不會注入，之後授權了也不會補收（詳見[已知限制](#已知限制v040)）。
+- **AGY 例外**：為某個工作區安裝 AGY 鉤子後，即使該工作區是空白的或已撤銷授權，鉤子在同一對話的第二輪起每輪都會從 AGY 資料目錄讀取目前對話的紀錄；未授權期間讀到的內容不會儲存、不會注入，之後授權了也不會補收（詳見[已知限制](#已知限制v050)）。
 - **須由使用者主動授權資料夾**：必須由使用者透過確認後的首條 `learning-scientist remember` 明確授權工作區，才會寫入或注入記憶。
-- **零遙測**：不發起背景網路連線，也不觸發外部模型呼叫。
+- **零遙測、無背景聯網**：不發起背景網路連線、無自動更新檢查，也不觸發外部模型呼叫。`learning-scientist update` 是唯一聯網的命令（僅在你手動執行並確認後連線 npm 官方源）。
 
 ## 支援的宿主與相容版本區間（鉤子模式）
 
@@ -52,11 +52,28 @@ learning-scientist --version
 
 ## 安裝
 
+### 快速安裝（npm + `self-install` + `update`）
+
+```sh
+npm install -g learning-scientist
+learning-scientist self-install   # 將程式複製到 ~/.learning-scientist/bin/learning-scientist
+learning-scientist update         # 日後升級
+```
+
+- `npm install -g learning-scientist` 會安裝一個輕量 Node 啟動腳本，並透過 `optionalDependencies` 依系統安裝對應平台二進位（不含任何 npm 安裝腳本）。
+- `learning-scientist self-install`（須在自己的互動式終端執行）會將可執行檔原子複製到固定位置 `~/.learning-scientist/bin/learning-scientist`（Windows 為 `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`）。
+- **接入步驟**：完成 `self-install` 後，依下方「方式一（僅 MCP 模式）」或「方式二（宿主鉤子）」執行既有 `learning-scientist install` 命令並指定 `--bin ~/.learning-scientist/bin/learning-scientist`（Windows 為 `--bin %USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`）；MCP 服務登記與規則文本（`templates/mcp/` 與 `templates/mcp/rules.md`）沿用 0.4.1 的手動方式設定。
+- `learning-scientist update` 經確認後執行 `npm install -g learning-scientist@latest`，再由新版本執行 `self-install` 原子替換 `~/.learning-scientist/bin/learning-scientist`；升級前後所有鉤子與宿主設定逐位元組不變，無需重裝或重新信任。`update` 依賴 npm 上主套件 `learning-scientist` 與對應平台二進位套件皆已發布。
+- **Linux 說明**：請將 Node、npm 與所用程式設計工具安裝於同一個 Linux 環境，並將專案與筆記本放在 Linux 原生檔案系統，不要放在共用資料夾或 `/mnt/c`（SQLite WAL 在跨系統掛載上不可靠）。Linux 鉤子目前僅有自動化測試，尚未用真實工具驗證。
+
+### 單檔二進位或從原始碼執行
+
 1. 下載對應平台的單檔二進位（`darwin-arm64`、`darwin-x64`、`linux-x64`、`linux-arm64` 或 `windows-x64`），放置於：
    - macOS / Linux：`~/.learning-scientist/bin/learning-scientist`（賦予可執行權限 `chmod +x`）
    - Windows：`%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`
+   - 也可執行 `<下載的二進位> self-install` 原子複製到上述固定位置。
    - 將 `~/.learning-scientist/bin` 加入 `PATH`（例如 `export PATH="$HOME/.learning-scientist/bin:$PATH"`），或以完整路徑呼叫；下文範例假定它已在 `PATH` 中。
-   - 從原始碼執行：Bun `>= 1.3.14`（`bun src/learning-scientist/cli/main.ts ...`）或 Node.js `>= 22.18`（`node src/learning-scientist/cli/main.ts ...`）；不支援透過 npm 安裝。
+   - 從原始碼執行：Bun `>= 1.3.14`（`bun src/learning-scientist/cli/main.ts ...`）或 Node.js `>= 22.18`（`node src/learning-scientist/cli/main.ts ...`）。
    - 自行建置：執行 `bun run build`，產物會寫入原始碼目錄旁的 `../learning-scientist-dist/`。
 
 ### 方式一：僅 MCP 模式安裝（macOS、Linux、Windows）
@@ -251,12 +268,16 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 ```
 
 - **資料存放位置**（預設位於 `~/.learning-scientist`，若設定 `LEARNING_SCIENTIST_HOME` 則取該路徑）：
+  - `bin/`：由 `self-install` 放置的固定位置可執行檔
   - `config/`：各工作區鉤子設定與 `mcp.json`
   - `logs/`：最小鉤子與 CLI 稽核日誌（不含提示詞、命令、輸出與筆記正文）
   - `state/`：AGY 會話游標與指紋狀態
   - `workspaces/`：外置 SQLite 筆記本與附屬狀態檔案（`~/.learning-scientist/workspaces/`）
 
-## 已知限制（v0.4.1）
+## 已知限制（v0.5.0）
+
+- **Linux 鉤子尚未用真實工具驗證**：Linux 上的宿主鉤子目前僅有自動化測試，尚未於真實 Linux 環境用真實 Claude Code、Codex 或 AGY 驗證。
+- **`update` 依賴 npm 主套件與平台套件皆已發布**：`learning-scientist update` 僅在 npm 上同時發布了主套件 `learning-scientist` 與對應平台二進位套件後方可完成升級。
 
 - **並行寫入時的短暫鎖等待報錯**：另一個程序持有筆記本寫鎖超過約 1.6 秒時，並行呼叫可能回報 `storage_unavailable` 或 `busy_exhausted`；筆記本沒有問題，重試即可。
 

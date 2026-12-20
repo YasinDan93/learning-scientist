@@ -18,7 +18,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { loadAgyHookConfig } from "../host/agy/hook-entry.ts";
 import { assessAgyVersion } from "../host/agy/version-matrix.ts";
 import { loadClaudeHookConfig } from "../host/claude-code/hook-entry.ts";
@@ -35,7 +35,15 @@ import {
 } from "../host/codex/trusted-paths.ts";
 import { assessCodexVersion } from "../host/codex/version-matrix.ts";
 import { trustedStorageRoot } from "../session/storage-locator.ts";
-import { atomicWriteFile, writeBackupFile } from "./fs-write.ts";
+import {
+  atomicWriteFile,
+  checkJsonPreservation,
+  formatInvalidUtf8Message,
+  formatUnfaithfulJsonMessage,
+  readRegularUtf8FileIfExists,
+  writeBackupFile,
+  type JsonAstNode,
+} from "./fs-write.ts";
 import { mergeHostConfig, removeHostConfig } from "./host-config.ts";
 import {
   agyStateDirFor,
@@ -98,6 +106,7 @@ export interface CliCommandOutput {
 
 const MAX_MCP_CONFIG_BYTES = 65_536;
 const MAX_MCP_WORKSPACES = 64;
+const MAX_HOOK_CONFIG_BYTES = 65_536;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -120,6 +129,42 @@ function lockConflictError(action: "install" | "uninstall", lockPath: string): C
     exitCode: 2,
     stdout: jsonStdout({ action, error: "install_in_progress", lockPath }),
     stderr: `learning-scientist ${action}: install_in_progress (${lockPath}; delete this file if no install or uninstall is running)\n`,
+  };
+}
+
+function invalidUtf8CommandError(
+  action: "install" | "uninstall",
+  filePath: string,
+  errorCode = "host_config_not_utf8",
+): CliCommandOutput {
+  const detail = formatInvalidUtf8Message(filePath);
+  return {
+    exitCode: 2,
+    stdout: jsonStdout({
+      action,
+      error: errorCode,
+      filePath,
+      message: detail,
+    }),
+    stderr: `learning-scientist ${action}: ${detail}\n`,
+  };
+}
+
+function unfaithfulJsonCommandError(
+  action: "install" | "uninstall",
+  filePath: string,
+  errorCode = "host_config_unfaithful_json",
+): CliCommandOutput {
+  const detail = formatUnfaithfulJsonMessage(filePath);
+  return {
+    exitCode: 2,
+    stdout: jsonStdout({
+      action,
+      error: errorCode,
+      filePath,
+      message: detail,
+    }),
+    stderr: `learning-scientist ${action}: ${detail}\n`,
   };
 }
 
@@ -156,24 +201,6 @@ function isAgyAgentsDirSafe(hostConfigPath: string): boolean {
   } catch (err) {
     const code = (err as { readonly code?: unknown } | null)?.code;
     return code === "ENOENT";
-  }
-}
-
-function readRegularFileIfExists(
-  filePath: string,
-): { readonly ok: true; readonly content: string | null } | { readonly ok: false } {
-  try {
-    const st = lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      return { ok: false };
-    }
-    return { ok: true, content: readFileSync(filePath, "utf8") };
-  } catch (err) {
-    const code = (err as { readonly code?: unknown } | null)?.code;
-    if (code === "ENOENT") {
-      return { ok: true, content: null };
-    }
-    return { ok: false };
   }
 }
 
@@ -315,7 +342,7 @@ function restoreFileSnapshotIfUnchanged(
   if (!snap.ok) {
     return;
   }
-  const current = readRegularFileIfExists(filePath);
+  const current = readRegularUtf8FileIfExists(filePath);
   if (!current.ok || current.content !== expectedWrittenContent) {
     return;
   }
@@ -463,11 +490,57 @@ export function hostConfigUnchangedSince(
   filePath: string,
   plannedFrom: string | null,
 ): boolean {
-  const current = readRegularFileIfExists(filePath);
+  const current = readRegularUtf8FileIfExists(filePath);
   if (!current.ok) {
     return false;
   }
   return current.content === plannedFrom;
+}
+
+function stripMcpWorkspaceAst(root: JsonAstNode, realWorkspace: string): JsonAstNode {
+  if (root.kind !== "object") {
+    return root;
+  }
+  const wsNode = root.entries.get("workspaces");
+  if (wsNode === undefined || wsNode.kind !== "array") {
+    return root;
+  }
+  const kept: JsonAstNode[] = [];
+  for (let i = 0; i < wsNode.items.length; i += 1) {
+    const item = wsNode.items[i]!;
+    if (item.kind === "object") {
+      const pathNode = item.entries.get("path");
+      if (pathNode !== undefined && pathNode.kind === "string") {
+        const canonicalEntry =
+          canonicalizeExistingOrParent(pathNode.value) ?? resolve(pathNode.value);
+        if (canonicalEntry === realWorkspace) {
+          continue;
+        }
+      }
+    }
+    kept.push(item);
+  }
+  const nextEntries = new Map(root.entries);
+  nextEntries.set("workspaces", { kind: "array", items: kept });
+  return { kind: "object", entries: nextEntries };
+}
+
+type McpConfigPlanError =
+  | "mcp_config_not_regular"
+  | "mcp_config_unparseable"
+  | "mcp_config_unfaithful_json"
+  | "principal_conflict"
+  | "mcp_config_full"
+  | "storage_root_invalid";
+
+function mcpPlanErrorToOutput(
+  mcpConfigPath: string,
+  error: McpConfigPlanError,
+): CliCommandOutput {
+  if (error === "mcp_config_unfaithful_json") {
+    return unfaithfulJsonCommandError("install", mcpConfigPath, "mcp_config_unfaithful_json");
+  }
+  return commandError("install", error);
 }
 
 function planMcpConfigUpdate(
@@ -485,16 +558,14 @@ function planMcpConfigUpdate(
     }
   | {
       readonly ok: false;
-      readonly error:
-        | "mcp_config_not_regular"
-        | "mcp_config_unparseable"
-        | "principal_conflict"
-        | "mcp_config_full"
-        | "storage_root_invalid";
+      readonly error: McpConfigPlanError;
     } {
-  const readRes = readRegularFileIfExists(mcpPath);
+  const readRes = readRegularUtf8FileIfExists(mcpPath);
   if (!readRes.ok) {
-    return { ok: false, error: "mcp_config_not_regular" };
+    return {
+      ok: false,
+      error: readRes.reason === "invalid_utf8" ? "mcp_config_unparseable" : "mcp_config_not_regular",
+    };
   }
 
   if (readRes.content === null) {
@@ -581,11 +652,440 @@ function planMcpConfigUpdate(
     }
   }
 
+  // Spec §16.2: Verify preservation of all other mcp.json content using §15.1 common check.
+  const pres = checkJsonPreservation(readRes.content, nextContent, (root) =>
+    stripMcpWorkspaceAst(root, realWorkspace),
+  );
+  if (!pres.ok) {
+    return {
+      ok: false,
+      error: pres.reason === "invalid_json" ? "mcp_config_unparseable" : "mcp_config_unfaithful_json",
+    };
+  }
+
   return {
     ok: true,
     changed: true,
     change: "updated",
     nextDoc,
+    nextContent,
+  };
+}
+
+type HookConfigPlanError =
+  | "hook_config_not_utf8"
+  | "hook_config_not_regular"
+  | "hook_config_unparseable"
+  | "hook_config_invalid"
+  | "hook_config_unfaithful_json"
+  | "hook_config_workspace_mismatch"
+  | "hook_config_principal_mismatch"
+  | "existing_agy_data_dir_missing";
+
+function hookPlanErrorToOutput(
+  hookConfigPath: string,
+  error: HookConfigPlanError,
+  missingAgyDataDir?: string,
+): CliCommandOutput {
+  if (error === "hook_config_not_utf8") {
+    return invalidUtf8CommandError("install", hookConfigPath, "hook_config_not_utf8");
+  }
+  if (error === "hook_config_unfaithful_json") {
+    return unfaithfulJsonCommandError("install", hookConfigPath, "hook_config_unfaithful_json");
+  }
+  if (error === "existing_agy_data_dir_missing") {
+    const dirLabel = missingAgyDataDir ?? "(unknown)";
+    const detail = `existing agyDataDir (${dirLabel}) does not exist; specify a directory with: install --host agy --agy-data-dir <dir>`;
+    return {
+      exitCode: 2,
+      stdout: jsonStdout({
+        action: "install",
+        error: "existing_agy_data_dir_missing",
+        agyDataDir: dirLabel,
+        message: detail,
+      }),
+      stderr: `learning-scientist install: ${detail}\n`,
+    };
+  }
+  return commandError("install", error);
+}
+
+function checkExistingAgyDataDir(rawDir: string): "ok" | "missing" | "invalid" {
+  let trimmed = rawDir;
+  while (trimmed.length > 1 && (trimmed.endsWith("/") || trimmed.endsWith(sep))) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  try {
+    const lst = lstatSync(trimmed);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      return "invalid";
+    }
+    const real = realpathSync(trimmed);
+    if (!statSync(real).isDirectory()) {
+      return "invalid";
+    }
+    return "ok";
+  } catch (err) {
+    const code = (err as { readonly code?: unknown } | null)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return "missing";
+    }
+    return "invalid";
+  }
+}
+
+function isValidExistingAuditLogPath(
+  rawAuditLog: unknown,
+  defaultAuditLog: string,
+  allForbidden: readonly string[],
+): rawAuditLog is string {
+  if (!isNonEmptyAbsolutePath(rawAuditLog)) {
+    return false;
+  }
+  if (rawAuditLog.endsWith("/") || rawAuditLog.endsWith(sep)) {
+    return false;
+  }
+  const anchored = resolveParentAnchoredPath(rawAuditLog);
+  const canonical = canonicalizeExistingOrParent(rawAuditLog);
+  if (
+    anchored === null ||
+    canonical === null ||
+    isPathInAnyRoot(anchored, allForbidden) ||
+    isPathInAnyRoot(canonical, allForbidden)
+  ) {
+    return false;
+  }
+  if (rawAuditLog !== defaultAuditLog) {
+    try {
+      const parentReal = realpathSync(dirname(rawAuditLog));
+      if (!statSync(parentReal).isDirectory()) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const st = lstatSync(rawAuditLog);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return false;
+    }
+  } catch (err) {
+    const code = (err as { readonly code?: unknown } | null)?.code;
+    if (code !== "ENOENT") {
+      return false;
+    }
+  }
+  return true;
+}
+
+function stripHookConfigKeysAst(
+  root: JsonAstNode,
+  keysToStrip: ReadonlySet<string>,
+): JsonAstNode {
+  if (root.kind !== "object") {
+    return root;
+  }
+  const nextEntries = new Map(root.entries);
+  for (const key of keysToStrip) {
+    nextEntries.delete(key);
+  }
+  return { kind: "object", entries: nextEntries };
+}
+
+// Spec §16.1: Merge existing hook project config instead of replacing; preserve user settings,
+// fill defaults only for missing fields, reject invalid/unfaithful/mismatched configs.
+function planHookConfigUpdate(input: {
+  readonly host: SupportedHost;
+  readonly hookConfigPath: string;
+  readonly realWorkspace: string;
+  readonly principal: string;
+  readonly hostVersion: string;
+  readonly defaultAuditLog: string;
+  readonly codexHome?: string;
+  readonly agyDataDir?: string;
+  readonly agyDataDirExplicit?: boolean;
+  readonly agyStateDir?: string;
+  readonly forbiddenRoots: readonly string[];
+}):
+  | {
+      readonly ok: true;
+      readonly hookConfig: Record<string, unknown>;
+      readonly nextContent: string;
+    }
+  | {
+      readonly ok: false;
+      readonly error: HookConfigPlanError;
+      readonly missingAgyDataDir?: string;
+    } {
+  const buildConfig = (opts: {
+    readonly agyDataDir?: string;
+    readonly contextBudgetBytes?: number;
+    readonly auditLog: string;
+    readonly tagTable: boolean;
+    readonly textPrefetch: boolean;
+    readonly storageRoot?: string;
+  }): Record<string, unknown> => {
+    const base: Record<string, unknown> =
+      input.host === "claude-code"
+        ? {
+            schemaVersion: 1,
+            workspace: input.realWorkspace,
+            authenticatedPrincipal: input.principal,
+            claudeCodeVersion: input.hostVersion,
+          }
+        : input.host === "codex"
+          ? {
+              schemaVersion: 1,
+              workspace: input.realWorkspace,
+              authenticatedPrincipal: input.principal,
+              codexHome: input.codexHome!,
+              codexVersion: input.hostVersion,
+            }
+          : {
+              schemaVersion: 1,
+              workspace: input.realWorkspace,
+              authenticatedPrincipal: input.principal,
+              agyVersion: input.hostVersion,
+              agyDataDir: opts.agyDataDir ?? input.agyDataDir!,
+              stateDir: input.agyStateDir!,
+            };
+    return {
+      ...base,
+      ...(opts.contextBudgetBytes !== undefined
+        ? { contextBudgetBytes: opts.contextBudgetBytes }
+        : {}),
+      auditLog: opts.auditLog,
+      tagTable: opts.tagTable,
+      textPrefetch: opts.textPrefetch,
+      ...(opts.storageRoot !== undefined ? { storageRoot: opts.storageRoot } : {}),
+    };
+  };
+
+  const readRes = readRegularUtf8FileIfExists(input.hookConfigPath);
+  if (!readRes.ok) {
+    return {
+      ok: false,
+      error: readRes.reason === "invalid_utf8" ? "hook_config_not_utf8" : "hook_config_not_regular",
+    };
+  }
+
+  if (readRes.content === null) {
+    const freshConfig = buildConfig({
+      auditLog: input.defaultAuditLog,
+      tagTable: true,
+      textPrefetch: true,
+    });
+    return {
+      ok: true,
+      hookConfig: freshConfig,
+      nextContent: jsonStdout(freshConfig),
+    };
+  }
+
+  if (Buffer.byteLength(readRes.content, "utf8") > MAX_HOOK_CONFIG_BYTES) {
+    return { ok: false, error: "hook_config_invalid" };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readRes.content);
+  } catch {
+    return { ok: false, error: "hook_config_unparseable" };
+  }
+  if (!isPlainObject(parsed)) {
+    return { ok: false, error: "hook_config_unparseable" };
+  }
+
+  const hostSpecificKeys =
+    input.host === "claude-code"
+      ? ["claudeCodeVersion"]
+      : input.host === "codex"
+        ? ["codexHome", "codexVersion"]
+        : ["agyVersion", "agyDataDir", "stateDir"];
+  const allowedKeys = new Set<string>([
+    "schemaVersion",
+    "workspace",
+    "authenticatedPrincipal",
+    ...hostSpecificKeys,
+    "contextBudgetBytes",
+    "tagTable",
+    "textPrefetch",
+    "auditLog",
+    "storageRoot",
+  ]);
+
+  for (const key of Object.keys(parsed)) {
+    if (!allowedKeys.has(key)) {
+      return { ok: false, error: "hook_config_invalid" };
+    }
+  }
+
+  if (parsed.schemaVersion !== 1) {
+    return { ok: false, error: "hook_config_invalid" };
+  }
+
+  if (!isNonEmptyAbsolutePath(parsed.workspace)) {
+    return { ok: false, error: "hook_config_invalid" };
+  }
+  const canonicalExistingWs =
+    canonicalizeExistingOrParent(parsed.workspace) ?? resolve(parsed.workspace);
+  if (canonicalExistingWs !== input.realWorkspace) {
+    return { ok: false, error: "hook_config_workspace_mismatch" };
+  }
+
+  if (
+    typeof parsed.authenticatedPrincipal !== "string" ||
+    parsed.authenticatedPrincipal.length === 0 ||
+    parsed.authenticatedPrincipal.trim() !== parsed.authenticatedPrincipal ||
+    hasControlChar(parsed.authenticatedPrincipal)
+  ) {
+    return { ok: false, error: "hook_config_invalid" };
+  }
+  if (parsed.authenticatedPrincipal !== input.principal) {
+    return { ok: false, error: "hook_config_principal_mismatch" };
+  }
+
+  const isNonEmptyCleanString = (val: unknown): val is string =>
+    typeof val === "string" && val.trim().length > 0 && !hasControlChar(val);
+
+  if (input.host === "claude-code") {
+    if (!isNonEmptyCleanString(parsed.claudeCodeVersion)) {
+      return { ok: false, error: "hook_config_invalid" };
+    }
+  } else if (input.host === "codex") {
+    if (
+      !isNonEmptyAbsolutePath(parsed.codexHome) ||
+      !isNonEmptyCleanString(parsed.codexVersion)
+    ) {
+      return { ok: false, error: "hook_config_invalid" };
+    }
+  } else {
+    if (
+      !isNonEmptyCleanString(parsed.agyVersion) ||
+      !isNonEmptyAbsolutePath(parsed.agyDataDir) ||
+      !isNonEmptyAbsolutePath(parsed.stateDir)
+    ) {
+      return { ok: false, error: "hook_config_invalid" };
+    }
+  }
+
+  const allForbidden = normalizeForbiddenRoots([input.realWorkspace, ...input.forbiddenRoots]);
+
+  const hasContextBudget = Object.prototype.hasOwnProperty.call(parsed, "contextBudgetBytes");
+  let contextBudgetBytes: number | undefined;
+  if (hasContextBudget) {
+    if (typeof parsed.contextBudgetBytes !== "number" || !Number.isFinite(parsed.contextBudgetBytes)) {
+      return { ok: false, error: "hook_config_invalid" };
+    }
+    contextBudgetBytes = parsed.contextBudgetBytes;
+  }
+
+  const hasTagTable = Object.prototype.hasOwnProperty.call(parsed, "tagTable");
+  let tagTable = true;
+  if (hasTagTable) {
+    if (typeof parsed.tagTable !== "boolean") {
+      return { ok: false, error: "hook_config_invalid" };
+    }
+    tagTable = parsed.tagTable;
+  }
+
+  const hasTextPrefetch = Object.prototype.hasOwnProperty.call(parsed, "textPrefetch");
+  let textPrefetch = true;
+  if (hasTextPrefetch) {
+    if (typeof parsed.textPrefetch !== "boolean") {
+      return { ok: false, error: "hook_config_invalid" };
+    }
+    textPrefetch = parsed.textPrefetch;
+  }
+
+  const hasAuditLog = Object.prototype.hasOwnProperty.call(parsed, "auditLog");
+  let auditLog = input.defaultAuditLog;
+  if (hasAuditLog) {
+    if (!isValidExistingAuditLogPath(parsed.auditLog, input.defaultAuditLog, allForbidden)) {
+      return { ok: false, error: "hook_config_invalid" };
+    }
+    auditLog = parsed.auditLog;
+  }
+
+  const hasStorageRoot = Object.prototype.hasOwnProperty.call(parsed, "storageRoot");
+  let storageRoot: string | undefined;
+  if (hasStorageRoot) {
+    if (
+      typeof parsed.storageRoot !== "string" ||
+      trustedStorageRoot(
+        { root: parsed.storageRoot, forbiddenRoots: input.forbiddenRoots },
+        input.realWorkspace,
+      ) === null
+    ) {
+      return { ok: false, error: "hook_config_invalid" };
+    }
+    storageRoot = parsed.storageRoot;
+  }
+
+  // Spec §17.1: Priority for agyDataDir is explicit --agy-data-dir > existing valid config > probed default.
+  let effectiveAgyDataDir: string | undefined;
+  if (input.host === "agy") {
+    if (input.agyDataDirExplicit === true) {
+      effectiveAgyDataDir = input.agyDataDir!;
+    } else {
+      effectiveAgyDataDir = parsed.agyDataDir as string;
+      const dirCheck = checkExistingAgyDataDir(effectiveAgyDataDir);
+      if (dirCheck === "missing") {
+        return {
+          ok: false,
+          error: "existing_agy_data_dir_missing",
+          missingAgyDataDir: effectiveAgyDataDir,
+        };
+      }
+      if (dirCheck === "invalid") {
+        return { ok: false, error: "hook_config_invalid" };
+      }
+    }
+  }
+
+  const mergedConfig = buildConfig({
+    ...(effectiveAgyDataDir !== undefined ? { agyDataDir: effectiveAgyDataDir } : {}),
+    ...(contextBudgetBytes !== undefined ? { contextBudgetBytes } : {}),
+    auditLog,
+    tagTable,
+    textPrefetch,
+    ...(storageRoot !== undefined ? { storageRoot } : {}),
+  });
+  const nextContent = jsonStdout(mergedConfig);
+
+  // Only install-determined fields (except schemaVersion=1) and newly defaulted missing fields may differ.
+  const allowedChangedKeys = new Set<string>([
+    "workspace",
+    "authenticatedPrincipal",
+    ...hostSpecificKeys,
+  ]);
+  if (input.host === "agy" && input.agyDataDirExplicit !== true) {
+    allowedChangedKeys.delete("agyDataDir");
+  }
+  if (!hasAuditLog) {
+    allowedChangedKeys.add("auditLog");
+  }
+  if (!hasTagTable) {
+    allowedChangedKeys.add("tagTable");
+  }
+  if (!hasTextPrefetch) {
+    allowedChangedKeys.add("textPrefetch");
+  }
+
+  const pres = checkJsonPreservation(readRes.content, nextContent, (root) =>
+    stripHookConfigKeysAst(root, allowedChangedKeys),
+  );
+  if (!pres.ok) {
+    return {
+      ok: false,
+      error: pres.reason === "invalid_json" ? "hook_config_unparseable" : "hook_config_unfaithful_json",
+    };
+  }
+
+  return {
+    ok: true,
+    hookConfig: mergedConfig,
     nextContent,
   };
 }
@@ -692,7 +1192,7 @@ export function runInstallMcpCommand(input: InstallMcpCommandInput): CliCommandO
   const mcpConfigPath = mcpConfigPathFor(lsHome);
   const mcpPlan = planMcpConfigUpdate(mcpConfigPath, realWorkspace, principal, effectiveForbidden);
   if (!mcpPlan.ok) {
-    return commandError("install", mcpPlan.error);
+    return mcpPlanErrorToOutput(mcpConfigPath, mcpPlan.error);
   }
 
   const mcpArgs = ["mcp", "--config", mcpConfigPath, "--workspace", realWorkspace];
@@ -779,7 +1279,7 @@ export function runInstallMcpCommand(input: InstallMcpCommandInput): CliCommandO
       effectiveForbidden,
     );
     if (!liveMcpPlan.ok) {
-      return commandError("install", liveMcpPlan.error);
+      return mcpPlanErrorToOutput(mcpConfigPath, liveMcpPlan.error);
     }
     appliedChange = liveMcpPlan.change;
     if (liveMcpPlan.changed && liveMcpPlan.nextContent !== null) {
@@ -957,8 +1457,11 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
   if (input.host === "agy" && !isAgyAgentsDirSafe(hostConfigPath)) {
     return commandError("install", "host_config_not_regular");
   }
-  const hostRead = readRegularFileIfExists(hostConfigPath);
+  const hostRead = readRegularUtf8FileIfExists(hostConfigPath);
   if (!hostRead.ok) {
+    if (hostRead.reason === "invalid_utf8") {
+      return invalidUtf8CommandError("install", hostConfigPath);
+    }
     return commandError("install", "host_config_not_regular");
   }
 
@@ -978,53 +1481,37 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
     ownedCommands,
   });
   if (!merged.ok) {
+    if (merged.error === "host_config_unfaithful_json") {
+      return unfaithfulJsonCommandError("install", hostConfigPath);
+    }
     return commandError("install", merged.error);
   }
 
-  // I-2.10: mcp_config_not_regular, mcp_config_unparseable, principal_conflict, mcp_config_full, or storage_root_invalid
+  // I-2.10: mcp_config_not_regular, mcp_config_unparseable, mcp_config_unfaithful_json, principal_conflict, mcp_config_full, or storage_root_invalid
   const mcpPlan = planMcpConfigUpdate(mcpConfigPath, realWorkspace, principal, effectiveForbidden);
   if (!mcpPlan.ok) {
-    return commandError("install", mcpPlan.error);
+    return mcpPlanErrorToOutput(mcpConfigPath, mcpPlan.error);
   }
 
-  // I-3: Hook config exact key set (no contextBudgetBytes, no storageRoot); new installs enable tagTable and textPrefetch.
+  // I-3 & Spec §16.1: Merge existing hook project config (preserve user settings, default only missing fields).
   const codexHome = input.host === "codex" ? resolveCodexHome(input.env, userHome) : undefined;
   const agyStateDir = input.host === "agy" ? agyStateDirFor(lsHome, ns) : undefined;
-  let hookConfig: Record<string, unknown>;
-  if (input.host === "claude-code") {
-    hookConfig = {
-      schemaVersion: 1,
-      workspace: realWorkspace,
-      authenticatedPrincipal: principal,
-      claudeCodeVersion: hostVersion,
-      auditLog,
-      tagTable: true,
-      textPrefetch: true,
-    };
-  } else if (input.host === "codex") {
-    hookConfig = {
-      schemaVersion: 1,
-      workspace: realWorkspace,
-      authenticatedPrincipal: principal,
-      codexHome: codexHome!,
-      codexVersion: hostVersion,
-      auditLog,
-      tagTable: true,
-      textPrefetch: true,
-    };
-  } else {
-    hookConfig = {
-      schemaVersion: 1,
-      workspace: realWorkspace,
-      authenticatedPrincipal: principal,
-      agyVersion: hostVersion,
-      agyDataDir: agyDataDir!,
-      stateDir: agyStateDir!,
-      auditLog,
-      tagTable: true,
-      textPrefetch: true,
-    };
+  const hookPlan = planHookConfigUpdate({
+    host: input.host,
+    hookConfigPath,
+    realWorkspace,
+    principal,
+    hostVersion,
+    defaultAuditLog: auditLog,
+    ...(codexHome !== undefined ? { codexHome } : {}),
+    ...(agyDataDir !== undefined ? { agyDataDir, agyDataDirExplicit: input.agyDataDir !== undefined } : {}),
+    ...(agyStateDir !== undefined ? { agyStateDir } : {}),
+    forbiddenRoots: effectiveForbidden,
+  });
+  if (!hookPlan.ok) {
+    return hookPlanErrorToOutput(hookConfigPath, hookPlan.error, hookPlan.missingAgyDataDir);
   }
+  const hookConfig = hookPlan.hookConfig;
 
   const notes: string[] = [];
   if (!binExists) {
@@ -1062,6 +1549,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
   // mcp.json replanning, install record before host config, and content-guarded rollback.
   let backupPath: string | null = null;
   let appliedHostConfigChange = merged.change;
+  let appliedHookConfig: Record<string, unknown> = hookConfig;
   let hookSnap: FileSnapshot | null = null;
   let hookWrittenContent: string | null = null;
   let mcpSnap: FileSnapshot | null = null;
@@ -1136,6 +1624,9 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
       ownedCommands: liveOwnedCommands,
     });
     if (!liveMerged.ok) {
+      if (liveMerged.error === "host_config_unfaithful_json") {
+        return unfaithfulJsonCommandError("install", hostConfigPath);
+      }
       return commandError("install", liveMerged.error);
     }
     appliedHostConfigChange = liveMerged.change;
@@ -1147,8 +1638,29 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
       effectiveForbidden,
     );
     if (!liveMcpPlan.ok) {
-      return commandError("install", liveMcpPlan.error);
+      return mcpPlanErrorToOutput(mcpConfigPath, liveMcpPlan.error);
     }
+
+    const liveHookPlan = planHookConfigUpdate({
+      host: input.host,
+      hookConfigPath,
+      realWorkspace,
+      principal,
+      hostVersion,
+      defaultAuditLog: auditLog,
+      ...(codexHome !== undefined ? { codexHome } : {}),
+      ...(agyDataDir !== undefined ? { agyDataDir, agyDataDirExplicit: input.agyDataDir !== undefined } : {}),
+      ...(agyStateDir !== undefined ? { agyStateDir } : {}),
+      forbiddenRoots: effectiveForbidden,
+    });
+    if (!liveHookPlan.ok) {
+      return hookPlanErrorToOutput(
+        hookConfigPath,
+        liveHookPlan.error,
+        liveHookPlan.missingAgyDataDir,
+      );
+    }
+    appliedHookConfig = liveHookPlan.hookConfig;
 
     // Step 4: Create remaining private dirs, snapshot and write hook config, verify via loader.
     ensurePrivateDir(join(lsHome, "logs"));
@@ -1162,9 +1674,8 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
       return commandError("install", "write_failed");
     }
 
-    const nextHookContent = jsonStdout(hookConfig);
-    atomicWriteFile(hookConfigPath, nextHookContent, 0o600);
-    hookWrittenContent = nextHookContent;
+    atomicWriteFile(hookConfigPath, liveHookPlan.nextContent, 0o600);
+    hookWrittenContent = liveHookPlan.nextContent;
 
     const valid = validateWrittenHookConfig(
       input.host,
@@ -1238,7 +1749,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
       applied: true,
       workspace: realWorkspace,
       hookConfigPath,
-      hookConfig,
+      hookConfig: appliedHookConfig,
       hostConfigPath,
       hostConfigChange: appliedHostConfigChange,
       backupPath,
@@ -1288,8 +1799,11 @@ export function runUninstallCommand(input: UninstallCommandInput): CliCommandOut
   if (input.host === "agy" && !isAgyAgentsDirSafe(hostConfigPath)) {
     return commandError("uninstall", "host_config_not_regular");
   }
-  const hostRead = readRegularFileIfExists(hostConfigPath);
+  const hostRead = readRegularUtf8FileIfExists(hostConfigPath);
   if (!hostRead.ok) {
+    if (hostRead.reason === "invalid_utf8") {
+      return invalidUtf8CommandError("uninstall", hostConfigPath);
+    }
     return commandError("uninstall", "host_config_not_regular");
   }
 
@@ -1307,6 +1821,9 @@ export function runUninstallCommand(input: UninstallCommandInput): CliCommandOut
     ownedCommands,
   });
   if (!removed.ok) {
+    if (removed.error === "host_config_unfaithful_json") {
+      return unfaithfulJsonCommandError("uninstall", hostConfigPath);
+    }
     return commandError("uninstall", removed.error);
   }
 
@@ -1384,6 +1901,9 @@ export function runUninstallCommand(input: UninstallCommandInput): CliCommandOut
       ownedCommands: liveOwnedCommands,
     });
     if (!liveRemoved.ok) {
+      if (liveRemoved.error === "host_config_unfaithful_json") {
+        return unfaithfulJsonCommandError("uninstall", hostConfigPath);
+      }
       return commandError("uninstall", liveRemoved.error);
     }
 

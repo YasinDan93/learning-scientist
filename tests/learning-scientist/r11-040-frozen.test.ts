@@ -193,8 +193,8 @@ describe("0.4.0 compact ls_recall", () => {
     expect(rules).toContain("never in `ls_propose`");
     const spec = join(REPO, "docs/learning-scientist/product/r11-040-text/rules.md");
     if (existsSync(spec)) expect(rules).toBe(readFileSync(spec, "utf8").replaceAll("\r\n", "\n"));
-    expect(SERVER_VERSION).toBe("0.4.1");
-    expect(LEARNING_SCIENTIST_VERSION).toBe("0.4.1");
+    expect(SERVER_VERSION).toBe("0.5.0");
+    expect(LEARNING_SCIENTIST_VERSION).toBe("0.5.0");
   });
 
   test("9. an existing draft release also gets the tagged release notes", () => {

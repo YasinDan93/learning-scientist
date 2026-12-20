@@ -244,8 +244,8 @@ describe("0.4.1 receipts match what was shown", () => {
   }
 
   test("9. version", () => {
-    expect(SERVER_VERSION).toBe("0.4.1");
-    expect(LEARNING_SCIENTIST_VERSION).toBe("0.4.1");
+    expect(SERVER_VERSION).toBe("0.5.0");
+    expect(LEARNING_SCIENTIST_VERSION).toBe("0.5.0");
   });
 });
 
@@ -255,6 +255,7 @@ describe("0.4.1 unknown keys under a tight budget", () => {
   let answered = 0;
   const slices = Array.from({ length: 8 }, (_, i) => [1200 + i * 380, Math.min(4200, 1200 + i * 380 + 360)] as const);
   for (const [label, ch] of [["ascii", "a"], ["multibyte", "限"]] as const) {
+    // Explicit limit: Windows runners take about 30 s for one slice.
     for (const [from, to] of slices) test(`10. ${label} ${from}-${to}`, () => {
       const e = makeEnv();
       const keys = Array.from({ length: 10 }, (_, i) => `r.${String(i).padStart(3, "0")}${i % 2 === 0 ? "k".repeat(120) : ""}`);
@@ -281,7 +282,7 @@ describe("0.4.1 unknown keys under a tight budget", () => {
           expect({ budget, silent }).toEqual({ budget, silent: [] });
         }
       }
-    });
+    }, 180_000);
   }
   test("10. enough of the slices answered", () => expect(answered).toBeGreaterThan(40));
 });
