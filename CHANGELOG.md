@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1 - 2026-12-20
+
+### Fixed
+
+- Claude Code (client name `claude-code`) receives `ls_recall` results as text only, so the 7168-byte limit holds there too; it used to show the model the uncapped `structuredContent`. A call with no note to show says so in the text, and unknown expand keys are listed as `Not found: …`. Requested keys that do not fit are always named or counted (`+N more`).
+- `ls_recall` accepts `expandKeys` or `expand` without a query and returns those notes plus the mandatory ones.
+- The receipt under a returned `deliveryId` lists exactly the note revisions shown in the text.
+- No storage schema change, no hook config change, no change to the rules text.
+
 ## 0.4.0 - 2026-12-19
 
 ### Added

@@ -177,6 +177,7 @@ export interface CompileRequest {
   readonly softTagTableMaxBytes?: number;
   readonly includeTagCatalogue?: boolean;
   readonly compactRender?: boolean;
+  readonly explicitOnly?: boolean;
   readonly textPrefetch?: TextPrefetchConfig;
   readonly nowMs?: number;
 }
@@ -1691,7 +1692,12 @@ export class ScientistKernel {
         continue;
       }
 
-      if (explicit || (eligibleForTagPath && (disputed || tagMatches > 0 || claimKeyMatched || lc.pinned))) {
+      if (
+        explicit ||
+        (request.explicitOnly !== true &&
+          eligibleForTagPath &&
+          (disputed || tagMatches > 0 || claimKeyMatched || lc.pinned))
+      ) {
         optionalCandidates.push({
           entry,
           lc,
@@ -1705,6 +1711,7 @@ export class ScientistKernel {
           isTextOnly: false,
         });
       } else if (
+        request.explicitOnly !== true &&
         textPrefetchCfg !== undefined &&
         eligibleForTagPath &&
         defaultLevelFromExposure(lc.exposure) !== null

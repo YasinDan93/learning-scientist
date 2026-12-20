@@ -71,6 +71,7 @@ export interface McpToolExecutionContext {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly now?: () => number;
   readonly containerExecutor?: ContainerProcessExecutor;
+  readonly textOnlyRecall?: boolean;
 }
 
 type AllowedProposalKind = "open_question_or_proposal" | "worked_error" | "principle_with_boundary";
@@ -348,9 +349,6 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
     if (bad !== null) return invalid(`unknown argument ${bad}`);
     const hasQuery = hasOwn(args, "query");
     const hasQueries = hasOwn(args, "queries");
-    if (!hasQuery && !hasQueries) {
-      return invalid("either query or queries is required");
-    }
     let query: string | undefined;
     if (hasQuery) {
       if (!validStr(args.query, 4096)) return invalid("query must be 1..4096 chars");
@@ -434,6 +432,11 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
         }
         expandKeys.push(item);
       }
+    }
+    const hasExpand =
+      expand !== undefined || (expandKeys !== undefined && expandKeys.length > 0);
+    if (!hasQuery && !hasQueries && !hasExpand) {
+      return invalid("either query, queries, expand, or non-empty expandKeys is required");
     }
     if (expand !== undefined || expandKeys !== undefined) {
       const merged = new Set<string>();
@@ -820,16 +823,19 @@ export function executeValidatedToolCall(call: ValidatedToolCall, ctx: McpToolEx
           principal: ctx.binding.authenticatedPrincipal,
           ...(effectiveQueries !== undefined
             ? { queries: effectiveQueries }
-            : {
-                query: call.args.query ?? "",
-                ...(call.args.tags !== undefined ? { tags: call.args.tags } : {}),
-              }),
+            : call.args.query !== undefined
+              ? {
+                  query: call.args.query,
+                  ...(call.args.tags !== undefined ? { tags: call.args.tags } : {}),
+                }
+              : {}),
           ...(call.args.expand !== undefined ? { expand: call.args.expand } : {}),
           ...(call.args.expandKeys !== undefined ? { expandKeys: call.args.expandKeys } : {}),
           ...(ctx.binding.contextBudgetBytes !== undefined
             ? { budgetBytes: ctx.binding.contextBudgetBytes }
             : {}),
           compact: true,
+          ...(ctx.textOnlyRecall === true ? { textOnly: true } : {}),
           consolidationThresholds: ctx.binding.consolidation ?? DEFAULT_CONSOLIDATION_THRESHOLDS,
           deliveryPrefix: "mcp",
           nowMs,

@@ -388,6 +388,7 @@ export class CodexHostAdapter {
     readonly softTagTableMaxBytes?: number;
     readonly includeTagCatalogue?: boolean;
     readonly compactRender?: boolean;
+    readonly explicitOnly?: boolean;
     readonly usage?: UsageMeasurement;
     /** Optional final host-side transform (e.g. per-reader fading or visible team instructions) bound into the durable receipt! */
     readonly transformSent?: (
@@ -400,6 +401,7 @@ export class CodexHostAdapter {
         readonly status: "ready";
         readonly packetId: string;
         readonly deliveryId: string;
+        readonly snapshotRevision: number;
         readonly observation: ComposedInvocationObservation;
         readonly deliveredRevisionIds: readonly string[];
         readonly indexOnlyRevisionIds: readonly string[];
@@ -448,6 +450,7 @@ export class CodexHostAdapter {
         : {}),
       ...(input.includeTagCatalogue === true ? { includeTagCatalogue: true } : {}),
       ...(input.compactRender === true ? { compactRender: true } : {}),
+      ...(input.explicitOnly === true ? { explicitOnly: true } : {}),
       usage: input.usage ?? "unknown",
       renderHostPayload: (ready, mode) => {
         const base = renderCompiledPacketForHost(ready.payload, mode);
@@ -596,6 +599,7 @@ export class CodexHostAdapter {
       status: "ready",
       packetId: compiled.packetId,
       deliveryId: compiled.deliveryId ?? "",
+      snapshotRevision: compiled.snapshotRevision,
       observation,
       deliveredRevisionIds: structuredDelivery.deliveredRevisionIds,
       indexOnlyRevisionIds: structuredDelivery.indexOnlyRevisionIds,

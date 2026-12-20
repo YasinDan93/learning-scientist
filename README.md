@@ -119,8 +119,8 @@ learning-scientist install \
 
 - **Tag table & `tags`**: a single-query `ls_recall` response, or a batch in which some item matched nothing, appends a tag table of the notebook's retrievable tags when the remaining budget permits (browse overflow with `ls_tags`). If the initial query misses, the model can pick fitting tags—including in another language—and call `ls_recall` again with `tags`.
 - **Several lookups at once (`queries`)**: `ls_recall` accepts up to 8 `{query, tags?}` items and returns their notes in one result, naming any item that matched nothing. Use it before working through a list of items.
-- **Detail expansion (`expand`)**: pass `expand` with a note's `claimKey` to `ls_recall` (or `--expand <claimKey>` to `learning-scientist recall`) to read that note at detail level with its trust banners intact (`expanded.status` is `delivered`, `limited`, or `not_found`).
-- **Notes are summaries by default**: every header shows `date=`; pass several `claimKey`s as `expandKeys` (up to 8) to read them in full. Hooks use a 4096-byte soft budget for optional notes unless `contextBudgetBytes` is set.
+- **Detail expansion (`expand`)**: pass `expand` with a note's `claimKey` to `ls_recall` (or `--expand <claimKey>` to `learning-scientist recall`) to read that note at detail level with its trust banners intact (`expanded.status` is `delivered`, `limited`, or `not_found`; this field is only visible to clients that receive structured results — Claude Code gets text only, where a note that does not fit is listed under `More matching notes` and an unknown key under `Not found`, or counted as `+N more` when names do not fit).
+- **Notes are summaries by default**: every header shows `date=`; pass several `claimKey`s as `expandKeys` (up to 8) to read them in full; `expandKeys` alone, without a query, is enough. Hooks use a 4096-byte soft budget for optional notes unless `contextBudgetBytes` is set.
 - **Related notes**: confirmed merges or replacements hide the older note (still expandable); unconfirmed ones appear beside it as `variant_of=`; conflicts are marked `conflicts_with=`. A key that would break the header line is shown as `rev:<revisionId>`, which `expand` accepts.
 - **Context budget (`contextBudgetBytes`)**: configurable per workspace in `mcp.json` and in hook configs, clamped to `[0, 65536]` bytes (64 KB hard ceiling) with a default of `16384` bytes (16 KB). Notes have top priority, followed by the tag table (up to 8192 bytes), followed by the `Consolidation pending` pressure hint; anything that does not fit is omitted without crowding out higher-priority blocks. Hook hosts are the exception: when unset, optional notes are held to a 4096-byte soft budget. MCP `ls_recall` has its own ceiling on top of this: the text returned by one call is at most 7168 bytes (less if you configure less), with the tag table held to 1536 bytes when notes matched. When many notes match, only some keys are listed and the rest are counted as `(+N more)`. The 16384-byte figure applies to the CLI and the configured value, not to what one MCP call returns.
 - **Read-only CLI `recall`** (usable by agents on hook hosts without MCP tools, fixed 16384-byte budget, no confirmation prompt):
@@ -254,7 +254,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `state/`: per-conversation AGY cursor and fingerprint files
   - `workspaces/`: external SQLite notebooks and sidecars (`~/.learning-scientist/workspaces/`)
 
-## Known Limitations (v0.4.0)
+## Known Limitations (v0.4.1)
 
 - **Transient lock-wait errors under concurrent writes**: if another process holds the notebook write lock for more than about 1.6 seconds, a concurrent call may return `storage_unavailable` or `busy_exhausted`; the notebook is intact and retrying the call succeeds.
 

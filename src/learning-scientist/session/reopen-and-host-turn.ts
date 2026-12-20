@@ -109,6 +109,7 @@ export function runKernelBackedHostTurn(input: {
   readonly softTagTableMaxBytes?: number;
   readonly includeTagCatalogue?: boolean;
   readonly compactRender?: boolean;
+  readonly explicitOnly?: boolean;
   readonly includeSentMeta?: boolean;
   readonly principal?: string;
   readonly workspaceObservation?: WorkspaceObservation;
@@ -122,6 +123,7 @@ export function runKernelBackedHostTurn(input: {
   readonly usage?: unknown;
   readonly deliveryId?: string;
   readonly packetId?: string;
+  readonly snapshotRevision?: number;
   readonly renderedBytes?: number;
   readonly bodyDigest?: string;
   readonly readStatus?: "delivered" | "limited" | "unavailable";
@@ -234,6 +236,7 @@ export function runKernelBackedHostTurn(input: {
         : {}),
       ...(input.includeTagCatalogue === true ? { includeTagCatalogue: true } : {}),
       ...(input.compactRender === true ? { compactRender: true } : {}),
+      ...(input.explicitOnly === true ? { explicitOnly: true } : {}),
       usage: "unknown",
       transformSent: (sent, payload, entryMeta) => {
         phase1cCapacityExceeded = false;
@@ -541,6 +544,7 @@ export function runKernelBackedHostTurn(input: {
       usage: res.observation.usage,
       deliveryId: res.deliveryId,
       packetId: res.packetId,
+      snapshotRevision: res.snapshotRevision,
       renderedBytes: res.observation.renderedBytes,
       bodyDigest: res.observation.bodyDigest,
       ...(res.readStatus !== undefined ? { readStatus: res.readStatus } : {}),

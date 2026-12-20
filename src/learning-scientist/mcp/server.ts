@@ -17,7 +17,7 @@ import {
 } from "./tools.ts";
 
 export const SERVER_NAME = "learning-scientist-mcp";
-export const SERVER_VERSION = "0.4.0";
+export const SERVER_VERSION = "0.4.1";
 export const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 export const SUPPORTED_PROTOCOL_VERSIONS = [
   "2025-11-25",
@@ -85,6 +85,7 @@ export function createLearningMcpServer(options: LearningMcpServerOptions): Lear
   let state: LearningMcpServerState = "config_invalid";
   let loadedConfig: LearningMcpConfig | null = null;
   let binding: LearningMcpWorkspaceBinding | null = null;
+  let clientName: string | null = null;
 
   const cfgRes = loadLearningMcpConfig(options.configPath, effectiveForbiddenRoots, effectiveEnv);
   if (cfgRes.ok) {
@@ -135,6 +136,15 @@ export function createLearningMcpServer(options: LearningMcpServerOptions): Lear
       const params = parsed.params;
 
       if (method === "initialize") {
+        if (
+          isPlainObject(params) &&
+          isPlainObject(params.clientInfo) &&
+          typeof params.clientInfo.name === "string"
+        ) {
+          clientName = params.clientInfo.name;
+        } else {
+          clientName = null;
+        }
         return jsonRpcResult(validId, {
           protocolVersion: negotiateProtocolVersion(params),
           capabilities: { tools: { listChanged: false } },
@@ -168,6 +178,7 @@ export function createLearningMcpServer(options: LearningMcpServerOptions): Lear
         if (state !== "ready" || loadedConfig === null || binding === null) {
           return jsonRpcResult(validId, toolErrorResult(state));
         }
+        const isClaudeCode = clientName === "claude-code";
         const toolResult = executeValidatedToolCall(validated.call, {
           config: loadedConfig,
           binding,
@@ -175,7 +186,14 @@ export function createLearningMcpServer(options: LearningMcpServerOptions): Lear
           env: effectiveEnv,
           now: options.now,
           containerExecutor: options.containerExecutor,
+          ...(isClaudeCode ? { textOnlyRecall: true } : {}),
         });
+        if (isClaudeCode && validated.call.name === "ls_recall" && !toolResult.isError) {
+          return jsonRpcResult(validId, {
+            content: toolResult.content,
+            isError: toolResult.isError,
+          });
+        }
         return jsonRpcResult(validId, toolResult);
       }
 

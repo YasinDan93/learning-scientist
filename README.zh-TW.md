@@ -119,8 +119,8 @@ learning-scientist install \
 
 - **標籤表與 `tags`**：單項 `ls_recall`，或批量中有某項沒命中時，在預算允許的情況下回應會附帶筆記本中可命中標籤的標籤表（超出時可用 `ls_tags` 翻頁）。初次查詢未命中時，模型可從標籤表中挑選合適標籤（支援跨語言）並帶 `tags` 再次呼叫 `ls_recall`。
 - **一次查多項（`queries`）**：`ls_recall` 可接收最多 8 個 `{query, tags?}`，一次回傳合併後的筆記，並點名沒有命中的項目。處理一批事項前先用它。
-- **展開詳情（`expand`）**：傳入 `expand` 給 `ls_recall`（或在命令列 `learning-scientist recall` 傳入 `--expand <claimKey>`）可依 `claimKey` 讀取該筆記的詳情級正文並保留信任橫幅（`expanded.status` 為 `delivered`、`limited` 或 `not_found`）。
-- **預設只給便箋摘要**：每條帶 `date=`；用 `expandKeys`（最多 8 個 `claimKey`）一次讀取多條全文。未設定 `contextBudgetBytes` 時，鉤子對非必帶筆記使用 4096 位元組軟上限。
+- **展開詳情（`expand`）**：傳入 `expand` 給 `ls_recall`（或在命令列 `learning-scientist recall` 傳入 `--expand <claimKey>`）可依 `claimKey` 讀取該筆記的詳情級正文並保留信任橫幅（`expanded.status` 為 `delivered`、`limited` 或 `not_found`；該欄位只有接收結構化結果的用戶端能看到。Claude Code 只收到文字：放不下的筆記列在 `More matching notes`，不存在的鍵列在 `Not found`，列不下名稱時只寫 `+N more` 數量）。
+- **預設只給便箋摘要**：每條帶 `date=`；用 `expandKeys`（最多 8 個 `claimKey`）一次讀取多條全文；只傳 `expandKeys`、不帶查詢即可。未設定 `contextBudgetBytes` 時，鉤子對非必帶筆記使用 4096 位元組軟上限。
 - **有關係的筆記**：經確認的合併或取代會隱藏舊筆記（仍可展開）；未確認的以 `variant_of=` 排在旁邊；矛盾的標 `conflicts_with=`。會破壞標頭行的鍵顯示為 `rev:<revisionId>`，`expand` 可直接使用。
 - **總位元組預算（`contextBudgetBytes`）**：可在 `mcp.json` 與鉤子設定中依工作區設定，鉗制於 `[0, 65536]` 位元組（硬頂 64 KB），預設為 `16384` 位元組（16 KB）。優先序為筆記 > 標籤表（至多 8192 位元組）> `Consolidation pending` 積壓提示行；超出剩餘預算的較低優先區塊會整塊省略，不會擠掉筆記。鉤子宿主例外：未設定時，非必帶筆記限制在 4096 位元組軟上限內。MCP 的 `ls_recall` 另有上限：單次呼叫回傳的文字最多 7168 位元組（設定得更小則取更小值），有筆記命中時標籤表至多 1536 位元組。命中很多時只列出部分鍵，其餘以 `(+N more)` 計數。16384 位元組的預設值用於命令列與設定項，不是單次 MCP 呼叫的回傳量。
 - **唯讀命令列 `recall`**（供無 MCP 工具的鉤子宿主模型主動查詢，固定 16384 位元組預算，不彈確認、不被代理環境變數攔截）：
@@ -256,7 +256,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `state/`：AGY 會話游標與指紋狀態
   - `workspaces/`：外置 SQLite 筆記本與附屬狀態檔案（`~/.learning-scientist/workspaces/`）
 
-## 已知限制（v0.4.0）
+## 已知限制（v0.4.1）
 
 - **並行寫入時的短暫鎖等待報錯**：另一個程序持有筆記本寫鎖超過約 1.6 秒時，並行呼叫可能回報 `storage_unavailable` 或 `busy_exhausted`；筆記本沒有問題，重試即可。
 
