@@ -358,7 +358,7 @@ describe("0.5.0 npm packages", () => {
   });
 
   test("16. version", () => {
-    expect(LEARNING_SCIENTIST_VERSION).toBe("0.6.1");
-    expect(SERVER_VERSION).toBe("0.6.1");
+    expect(LEARNING_SCIENTIST_VERSION).toBe("0.7.0");
+    expect(SERVER_VERSION).toBe("0.7.0");
   });
 });

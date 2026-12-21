@@ -34,6 +34,8 @@ import {
   resolveParentAnchoredPath,
 } from "../host/codex/trusted-paths.ts";
 import { assessCodexVersion } from "../host/codex/version-matrix.ts";
+import { loadOpencodeHookConfig } from "../host/opencode/hook-entry.ts";
+import { renderOpencodePlugin } from "../host/opencode/plugin-template.ts";
 import { trustedStorageRoot } from "../session/storage-locator.ts";
 import {
   atomicWriteFile,
@@ -184,6 +186,12 @@ function resolveValidWorkspace(rawWorkspace: string): string | null {
 }
 
 function assessHostVersion(host: SupportedHost, version: unknown): boolean {
+  if (host === "opencode") {
+    if (version === undefined) {
+      return true;
+    }
+    return typeof version === "string" && version.trim().length > 0 && !hasControlChar(version);
+  }
   if (host === "claude-code") {
     return assessClaudeCodeVersion(version).status === "supported";
   }
@@ -202,6 +210,63 @@ function isAgyAgentsDirSafe(hostConfigPath: string): boolean {
     const code = (err as { readonly code?: unknown } | null)?.code;
     return code === "ENOENT";
   }
+}
+
+function isOpencodePluginDirSafe(hostConfigPath: string): boolean {
+  const pluginsDir = dirname(hostConfigPath);
+  const opencodeDir = dirname(pluginsDir);
+  for (const dir of [opencodeDir, pluginsDir]) {
+    try {
+      const st = lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return false;
+      }
+    } catch (err) {
+      const code = (err as { readonly code?: unknown } | null)?.code;
+      if (code !== "ENOENT") {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function isHostConfigParentDirSafe(host: SupportedHost, hostConfigPath: string): boolean {
+  if (host === "agy") {
+    return isAgyAgentsDirSafe(hostConfigPath);
+  }
+  if (host === "opencode") {
+    return isOpencodePluginDirSafe(hostConfigPath);
+  }
+  return true;
+}
+
+function tomlBasicString(value: string): string {
+  let out = '"';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 0x5c) {
+      out += "\\\\";
+    } else if (code === 0x22) {
+      out += '\\"';
+    } else if (code === 0x08) {
+      out += "\\b";
+    } else if (code === 0x09) {
+      out += "\\t";
+    } else if (code === 0x0a) {
+      out += "\\n";
+    } else if (code === 0x0c) {
+      out += "\\f";
+    } else if (code === 0x0d) {
+      out += "\\r";
+    } else if (code <= 0x1f || code === 0x7f) {
+      out += `\\u${code.toString(16).toUpperCase().padStart(4, "0")}`;
+    } else {
+      out += value[i]!;
+    }
+  }
+  out += '"';
+  return out;
 }
 
 function installRecordPathFor(hookConfigPath: string): string {
@@ -800,7 +865,7 @@ function planHookConfigUpdate(input: {
   readonly hookConfigPath: string;
   readonly realWorkspace: string;
   readonly principal: string;
-  readonly hostVersion: string;
+  readonly hostVersion?: string;
   readonly defaultAuditLog: string;
   readonly codexHome?: string;
   readonly agyDataDir?: string;
@@ -820,6 +885,7 @@ function planHookConfigUpdate(input: {
     } {
   const buildConfig = (opts: {
     readonly agyDataDir?: string;
+    readonly opencodeVersion?: string;
     readonly contextBudgetBytes?: number;
     readonly auditLog: string;
     readonly tagTable: boolean;
@@ -832,7 +898,7 @@ function planHookConfigUpdate(input: {
             schemaVersion: 1,
             workspace: input.realWorkspace,
             authenticatedPrincipal: input.principal,
-            claudeCodeVersion: input.hostVersion,
+            claudeCodeVersion: input.hostVersion!,
           }
         : input.host === "codex"
           ? {
@@ -840,16 +906,27 @@ function planHookConfigUpdate(input: {
               workspace: input.realWorkspace,
               authenticatedPrincipal: input.principal,
               codexHome: input.codexHome!,
-              codexVersion: input.hostVersion,
+              codexVersion: input.hostVersion!,
             }
-          : {
-              schemaVersion: 1,
-              workspace: input.realWorkspace,
-              authenticatedPrincipal: input.principal,
-              agyVersion: input.hostVersion,
-              agyDataDir: opts.agyDataDir ?? input.agyDataDir!,
-              stateDir: input.agyStateDir!,
-            };
+          : input.host === "opencode"
+            ? {
+                schemaVersion: 1,
+                workspace: input.realWorkspace,
+                authenticatedPrincipal: input.principal,
+                ...(opts.opencodeVersion !== undefined
+                  ? { opencodeVersion: opts.opencodeVersion }
+                  : input.hostVersion !== undefined
+                    ? { opencodeVersion: input.hostVersion }
+                    : {}),
+              }
+            : {
+                schemaVersion: 1,
+                workspace: input.realWorkspace,
+                authenticatedPrincipal: input.principal,
+                agyVersion: input.hostVersion!,
+                agyDataDir: opts.agyDataDir ?? input.agyDataDir!,
+                stateDir: input.agyStateDir!,
+              };
     return {
       ...base,
       ...(opts.contextBudgetBytes !== undefined
@@ -902,7 +979,9 @@ function planHookConfigUpdate(input: {
       ? ["claudeCodeVersion"]
       : input.host === "codex"
         ? ["codexHome", "codexVersion"]
-        : ["agyVersion", "agyDataDir", "stateDir"];
+        : input.host === "opencode"
+          ? ["opencodeVersion"]
+          : ["agyVersion", "agyDataDir", "stateDir"];
   const allowedKeys = new Set<string>([
     "schemaVersion",
     "workspace",
@@ -949,6 +1028,7 @@ function planHookConfigUpdate(input: {
   const isNonEmptyCleanString = (val: unknown): val is string =>
     typeof val === "string" && val.trim().length > 0 && !hasControlChar(val);
 
+  let existingOpencodeVersion: string | undefined;
   if (input.host === "claude-code") {
     if (!isNonEmptyCleanString(parsed.claudeCodeVersion)) {
       return { ok: false, error: "hook_config_invalid" };
@@ -959,6 +1039,13 @@ function planHookConfigUpdate(input: {
       !isNonEmptyCleanString(parsed.codexVersion)
     ) {
       return { ok: false, error: "hook_config_invalid" };
+    }
+  } else if (input.host === "opencode") {
+    if (Object.prototype.hasOwnProperty.call(parsed, "opencodeVersion")) {
+      if (!isNonEmptyCleanString(parsed.opencodeVersion)) {
+        return { ok: false, error: "hook_config_invalid" };
+      }
+      existingOpencodeVersion = parsed.opencodeVersion;
     }
   } else {
     if (
@@ -1044,8 +1131,11 @@ function planHookConfigUpdate(input: {
     }
   }
 
+  const effectiveOpencodeVersion =
+    input.host === "opencode" ? (input.hostVersion ?? existingOpencodeVersion) : undefined;
   const mergedConfig = buildConfig({
     ...(effectiveAgyDataDir !== undefined ? { agyDataDir: effectiveAgyDataDir } : {}),
+    ...(effectiveOpencodeVersion !== undefined ? { opencodeVersion: effectiveOpencodeVersion } : {}),
     ...(contextBudgetBytes !== undefined ? { contextBudgetBytes } : {}),
     auditLog,
     tagTable,
@@ -1109,6 +1199,9 @@ function validateWrittenHookConfig(
   }
   if (host === "codex") {
     return loadCodexHookConfig(hookConfigPath, forbiddenRoots).ok;
+  }
+  if (host === "opencode") {
+    return loadOpencodeHookConfig(hookConfigPath, forbiddenRoots, env).ok;
   }
   return loadAgyHookConfig(hookConfigPath, forbiddenRoots, env).ok;
 }
@@ -1228,6 +1321,21 @@ export function runInstallMcpCommand(input: InstallMcpCommandInput): CliCommandO
           ...(includeEnv ? { environment: envBlock } : {}),
         },
       },
+    },
+    grok: {
+      toml:
+        [
+          "[mcp_servers.learning-scientist]",
+          `command = ${tomlBasicString(binPath)}`,
+          `args = [${mcpArgs.map(tomlBasicString).join(", ")}]`,
+          ...(includeEnv
+            ? [
+                "",
+                "[mcp_servers.learning-scientist.env]",
+                `LEARNING_SCIENTIST_HOME = ${tomlBasicString(lsHome)}`,
+              ]
+            : []),
+        ].join("\n") + "\n",
     },
   };
   const notes: string[] = [];
@@ -1369,7 +1477,11 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
 
   // I-2.3: host_version_unsupported
   const hostVersion = input.hostVersion;
-  if (typeof hostVersion !== "string" || !assessHostVersion(input.host, hostVersion)) {
+  if (input.host === "opencode") {
+    if (hostVersion !== undefined && !assessHostVersion("opencode", hostVersion)) {
+      return commandError("install", "host_version_unsupported");
+    }
+  } else if (typeof hostVersion !== "string" || !assessHostVersion(input.host, hostVersion)) {
     return commandError("install", "host_version_unsupported");
   }
 
@@ -1425,7 +1537,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
     agyDataDir =
       input.agyDataDir !== undefined
         ? input.agyDataDir
-        : defaultAgyDataDirFor(userHome, hostVersion);
+        : defaultAgyDataDirFor(userHome, hostVersion!);
     if (!isNonEmptyAbsolutePath(agyDataDir)) {
       return commandError("install", "agy_data_dir_invalid");
     }
@@ -1441,20 +1553,35 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
     return commandError("install", "workspace_invalid");
   }
 
-  // I-2.7: path_unquotable
-  const builtCmds = buildHookCommands({
-    host: input.host,
-    binPath,
-    hookConfigPath,
-    lsHome,
-    includeLsHomePrefix: hasLearningHomeOverride(input.env),
-  });
+  // I-2.7: path_unquotable (OpenCode spawns via argv array without shell)
+  const opencodePluginText =
+    input.host === "opencode"
+      ? renderOpencodePlugin({
+          binPath,
+          hookConfigPath,
+          ...(hasLearningHomeOverride(input.env) ? { lsHome } : {}),
+        })
+      : undefined;
+  const builtCmds =
+    input.host === "opencode"
+      ? {
+          ok: true as const,
+          commands: [`${binPath} hook opencode --config ${hookConfigPath}`],
+          marker: hookConfigPath,
+        }
+      : buildHookCommands({
+          host: input.host,
+          binPath,
+          hookConfigPath,
+          lsHome,
+          includeLsHomePrefix: hasLearningHomeOverride(input.env),
+        });
   if (!builtCmds.ok) {
     return commandError("install", "path_unquotable");
   }
 
-  // H-2 & I-2.8: AGY .agents dir safety and host_config_not_regular
-  if (input.host === "agy" && !isAgyAgentsDirSafe(hostConfigPath)) {
+  // H-2 & I-2.8: AGY .agents / OpenCode .opencode dir safety and host_config_not_regular
+  if (!isHostConfigParentDirSafe(input.host, hostConfigPath)) {
     return commandError("install", "host_config_not_regular");
   }
   const hostRead = readRegularUtf8FileIfExists(hostConfigPath);
@@ -1479,6 +1606,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
     commands: builtCmds.commands,
     marker: builtCmds.marker,
     ownedCommands,
+    ...(opencodePluginText !== undefined ? { pluginContent: opencodePluginText } : {}),
   });
   if (!merged.ok) {
     if (merged.error === "host_config_unfaithful_json") {
@@ -1501,7 +1629,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
     hookConfigPath,
     realWorkspace,
     principal,
-    hostVersion,
+    ...(hostVersion !== undefined ? { hostVersion } : {}),
     defaultAuditLog: auditLog,
     ...(codexHome !== undefined ? { codexHome } : {}),
     ...(agyDataDir !== undefined ? { agyDataDir, agyDataDirExplicit: input.agyDataDir !== undefined } : {}),
@@ -1582,7 +1710,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
   try {
     // Step 1: Re-check host config BEFORE creating any directories or taking the lock.
     if (
-      (input.host === "agy" && !isAgyAgentsDirSafe(hostConfigPath)) ||
+      !isHostConfigParentDirSafe(input.host, hostConfigPath) ||
       !hostConfigUnchangedSince(hostConfigPath, hostRead.content)
     ) {
       return commandError("install", "host_config_changed");
@@ -1604,7 +1732,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
 
     // Step 3: Under lock, re-check host config, recompute ownership and merge, and re-plan mcp.json.
     if (
-      (input.host === "agy" && !isAgyAgentsDirSafe(hostConfigPath)) ||
+      !isHostConfigParentDirSafe(input.host, hostConfigPath) ||
       !hostConfigUnchangedSince(hostConfigPath, hostRead.content)
     ) {
       return commandError("install", "host_config_changed");
@@ -1622,6 +1750,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
       commands: builtCmds.commands,
       marker: builtCmds.marker,
       ownedCommands: liveOwnedCommands,
+      ...(opencodePluginText !== undefined ? { pluginContent: opencodePluginText } : {}),
     });
     if (!liveMerged.ok) {
       if (liveMerged.error === "host_config_unfaithful_json") {
@@ -1646,7 +1775,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
       hookConfigPath,
       realWorkspace,
       principal,
-      hostVersion,
+      ...(hostVersion !== undefined ? { hostVersion } : {}),
       defaultAuditLog: auditLog,
       ...(codexHome !== undefined ? { codexHome } : {}),
       ...(agyDataDir !== undefined ? { agyDataDir, agyDataDirExplicit: input.agyDataDir !== undefined } : {}),
@@ -1720,13 +1849,13 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
     // Step 7: If host config needs to change, re-check before backup and write; rollback on failure.
     if (liveMerged.change !== "unchanged" && liveMerged.nextText !== null) {
       if (
-        (input.host === "agy" && !isAgyAgentsDirSafe(hostConfigPath)) ||
+        !isHostConfigParentDirSafe(input.host, hostConfigPath) ||
         !hostConfigUnchangedSince(hostConfigPath, hostRead.content)
       ) {
         rollbackApplied();
         return commandError("install", "host_config_changed");
       }
-      if (hostRead.content !== null) {
+      if (hostRead.content !== null && input.host !== "opencode") {
         backupPath = writeBackupFile(hostConfigPath, hostRead.content, nowMs);
       }
       mkdirSync(dirname(hostConfigPath), { recursive: true });
@@ -1790,13 +1919,18 @@ export function runUninstallCommand(input: UninstallCommandInput): CliCommandOut
     return commandError("uninstall", "workspace_invalid");
   }
 
-  const quotedCfg = shellQuotePath(hookConfigPath);
-  if (quotedCfg === null) {
-    return commandError("uninstall", "path_unquotable");
+  let marker: string;
+  if (input.host === "opencode") {
+    marker = hookConfigPath;
+  } else {
+    const quotedCfg = shellQuotePath(hookConfigPath);
+    if (quotedCfg === null) {
+      return commandError("uninstall", "path_unquotable");
+    }
+    marker = buildHookMarker(input.host, quotedCfg);
   }
-  const marker = buildHookMarker(input.host, quotedCfg);
 
-  if (input.host === "agy" && !isAgyAgentsDirSafe(hostConfigPath)) {
+  if (!isHostConfigParentDirSafe(input.host, hostConfigPath)) {
     return commandError("uninstall", "host_config_not_regular");
   }
   const hostRead = readRegularUtf8FileIfExists(hostConfigPath);
@@ -1841,7 +1975,10 @@ export function runUninstallCommand(input: UninstallCommandInput): CliCommandOut
     }
   }
 
-  const removedFiles = hasHookConfig ? [hookConfigPath] : [];
+  const removedFiles = [
+    ...(hasHookConfig ? [hookConfigPath] : []),
+    ...(input.host === "opencode" && removed.change === "removed" ? [hostConfigPath] : []),
+  ];
 
   if (!input.apply) {
     return {
@@ -1881,7 +2018,7 @@ export function runUninstallCommand(input: UninstallCommandInput): CliCommandOut
     lock = lockRes.handle;
 
     if (
-      (input.host === "agy" && !isAgyAgentsDirSafe(hostConfigPath)) ||
+      !isHostConfigParentDirSafe(input.host, hostConfigPath) ||
       !hostConfigUnchangedSince(hostConfigPath, hostRead.content)
     ) {
       return commandError("uninstall", "host_config_changed");
@@ -1922,9 +2059,16 @@ export function runUninstallCommand(input: UninstallCommandInput): CliCommandOut
     }
 
     appliedHostConfigChange = liveRemoved.change;
-    appliedRemovedFiles = liveHasHookConfig ? [hookConfigPath] : [];
+    appliedRemovedFiles = [
+      ...(liveHasHookConfig ? [hookConfigPath] : []),
+      ...(input.host === "opencode" && liveRemoved.change === "removed" ? [hostConfigPath] : []),
+    ];
 
-    if (
+    if (input.host === "opencode") {
+      if (liveRemoved.change === "removed" && hostRead.content !== null) {
+        unlinkSync(hostConfigPath);
+      }
+    } else if (
       liveRemoved.change !== "unchanged" &&
       liveRemoved.nextText !== null &&
       hostRead.content !== null

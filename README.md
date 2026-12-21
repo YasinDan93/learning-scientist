@@ -2,7 +2,7 @@
 
 Languages: English | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md)
 
-`learning-scientist` is a local-first project memory tool for coding agents. It works with **any local stdio MCP client** (MCP is a standard protocol, though so far only dsh and opencode have been tested end to end; templates for VS Code, opencode, and other MCP-compatible clients live in `templates/mcp/`), and provides hook integration for **Claude Code**, **Codex**, and **Antigravity (AGY)**.
+`learning-scientist` is a local-first project memory tool for coding agents. It works with **any local stdio MCP client** (MCP is a standard protocol; templates for VS Code, opencode, and other MCP-compatible clients live in `templates/mcp/`, and `install --host mcp` prints ready-to-paste snippets including **Grok Build**), and provides hook integration for **Claude Code**, **Codex**, **Antigravity (AGY)**, and **OpenCode**.
 
 It stores verified project rules, decisions, execution receipts, and worked-error notes locally (see [Notebook Storage Location](#notebook-storage-location)) and delivers relevant project memory through either a local stdio MCP server or thin host hooks.
 
@@ -10,14 +10,14 @@ It stores verified project rules, decisions, execution receipts, and worked-erro
 
 | Platform | CLI & MCP | Host Hooks | Standalone Binary Status |
 |---|---|---|---|
-| macOS | Supported | Supported (Claude Code, Codex, AGY) | `darwin-arm64` verified locally; `darwin-x64` cross-compiled |
-| Linux | Supported | Supported (Claude Code, Codex, AGY — hooks not yet verified with real tools on Linux) | `linux-x64` and `linux-arm64` cross-compiled; not yet verified on a real Linux machine |
+| macOS | Supported | Supported (Claude Code, Codex, AGY, OpenCode) | `darwin-arm64` verified locally; `darwin-x64` cross-compiled |
+| Linux | Supported | Supported (Claude Code, Codex, AGY, OpenCode — hooks not yet verified with real tools on Linux) | `linux-x64` and `linux-arm64` cross-compiled; not yet verified on a real Linux machine |
 | Windows | Supported (`install --host mcp`) | Not supported (`hooks_unsupported_on_windows`) | Windows 11 MCP route tested with dsh and opencode; VS Code configuration has not been tested |
 
 ## Two Ways to Use It
 
-- **MCP mode (macOS, Linux, Windows)**: works with any local stdio MCP client (such as dsh, VS Code, or opencode). In MCP mode, a pure MCP host **does not recall or capture automatically** (the model does not call recall by itself); add the instructions in `templates/mcp/rules.md` to your client or project rules so the model calls `ls_recall` at task start, `ls_propose` / `ls_raw_add` when capturing observations, and `ls_consolidate` when consolidation is suggested.
-- **Hook mode (macOS, Linux)**: installs thin hooks for **Claude Code**, **Codex**, or **Antigravity (AGY)** so relevant project memory (and, when `tagTable: true`, the tag table and any `Consolidation pending` hint) is injected automatically on each turn and command execution receipts are captured.
+- **MCP mode (macOS, Linux, Windows)**: works with any local stdio MCP client (such as dsh, VS Code, opencode, or **Grok Build**). In MCP mode, a pure MCP host **does not recall or capture automatically** (the model does not call recall by itself); add the instructions in `templates/mcp/rules.md` to your client or project rules so the model calls `ls_recall` at task start, `ls_propose` / `ls_raw_add` when capturing observations, and `ls_consolidate` when consolidation is suggested. For **Grok Build**, connect via MCP (hooks are not installed for Grok); add a line to your project rules such as "Before starting a task, check project memory with the memory tool first."
+- **Hook mode (macOS, Linux)**: installs thin hooks for **Claude Code**, **Codex**, **Antigravity (AGY)**, or **OpenCode** so relevant project memory (and, when `tagTable: true`, the tag table and any `Consolidation pending` hint) is injected automatically on each turn and command execution receipts are captured.
 
 ### Who Does What
 
@@ -78,7 +78,7 @@ learning-scientist update         # upgrade later
 
 ### Option A: MCP-Only Setup (macOS, Linux, Windows)
 
-Use `learning-scientist install --host mcp` to register a workspace in `mcp.json` and print ready-to-paste client configs (`mcpServers`, `vscode`, and `opencode`) without touching any host hook configuration:
+Use `learning-scientist install --host mcp` to register a workspace in `mcp.json` and print ready-to-paste client configs (`mcpServers`, `vscode`, `opencode`, and `grok`) without touching any host hook configuration:
 
 1. Preview first (writes zero files), then apply with `--apply`:
 
@@ -94,7 +94,7 @@ learning-scientist install --host mcp --workspace /abs/path/to/project --princip
 .\learning-scientist.exe install --host mcp --workspace C:\path\to\project --principal owner --bin C:\path\to\learning-scientist.exe --apply
 ```
 
-2. Paste the matching entry from `clientConfigs` (`mcpServers`, `vscode`, or `opencode`) into your MCP client configuration (also add the recall prompt from `templates/mcp/rules.md`).
+2. Paste the matching entry from `clientConfigs` (`mcpServers`, `vscode`, `opencode`, or `grok.toml` for `~/.grok/config.toml`) into your MCP client configuration (also add the recall prompt from `templates/mcp/rules.md`; for **Grok Build**, add a line in your project rules such as "Before starting a task, check project memory with the memory tool first.").
 3. Authorize the workspace and write your first verified rule in your own interactive terminal (`remember --apply`, then type `yes`):
 
 ```powershell
@@ -129,6 +129,7 @@ learning-scientist install \
 ```
 
 - **Codex**: after `learning-scientist install --host codex ... --apply`, you must manually confirm hook trust inside Codex before Codex executes the hook.
+- **OpenCode**: run `learning-scientist install --host opencode --workspace /abs/path/to/project --principal owner --apply` (no `--host-version` needed); it writes `<workspace>/.opencode/plugins/learning-scientist.js` and the external hook config.
 - **Hook `tagTable` & upgrades**: new hook installs write `tagTable: true` into the per-workspace hook config; existing hook configs are not upgraded automatically—re-run `learning-scientist install ... --apply` (or set `"tagTable": true` in the hook config) to enable hook tag tables and pressure hints.
 - **MCP registration**: `install` prints `mcpServerCommand` (`[bin, "mcp", "--config", mcpConfigPath]`) and writes `~/.learning-scientist/config/mcp.json`, but does not edit your host's MCP server list automatically. Register the printed command manually in your host (see `templates/mcp/` for examples). Unless your host starts the MCP server inside the project directory, append `"--workspace", "/abs/path/to/project"` to the end of the arguments. If you set `LEARNING_SCIENTIST_HOME`, configure the same value in the MCP server's environment variables.
 
@@ -305,7 +306,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `workspaces/`: external SQLite notebooks and sidecars (`~/.learning-scientist/workspaces/`)
   - `ui-settings.json`: optional UI preferences and recall settings (`language`, `theme`, `homePage`, `openLastProject`, `lastProject`, `recallBudgetBytes`, `tagTable`, `projects`)
 
-## Known Limitations (v0.6.1)
+## Known Limitations (v0.7.0)
 
 - **Linux hooks not yet verified with real tools**: Linux hook integration is covered by automated tests, not yet verified against real Claude Code, Codex, or AGY installations on Linux.
 - **`update` requires npm packages to be published**: `learning-scientist update` depends on both the main `learning-scientist` package and the platform binary packages being published on npm.
@@ -315,7 +316,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 - **Declared host version**: hooks trust the host version declared at install time (`--host-version`) and do not detect host upgrades; upgrades inside a supported range need nothing; after a new major host version, run `learning-scientist uninstall --apply` if it is not in the matrix.
 - **AGY transcript reads**: on every turn after the first in an AGY conversation (the first turn only records the starting cursor), the hook reads that conversation's transcript from the AGY data directory to advance its scan cursor, even when the workspace is not yet authorized or has been revoked; content read while unauthorized is never saved or injected.
 - **Host config edits during install**: `install --apply` and `uninstall --apply` hold an exclusive lock file, `~/.learning-scientist/config/install.lock`, while they write, so two of these commands never write at the same time; the second one stops with `install_in_progress` and names the lock file. If no install or uninstall is running (for example, after a crash), delete that file and re-run. Before writing they also re-read the host config and fail with `host_config_changed` if it changed since planning (just re-run the command); on any failure, `install` also puts back the hook config and `mcp.json` it had already replaced (and its install record), leaving alone any file whose content has changed since. The lock does not cover other programs: a change another program makes to the host config in the short window between the final re-read and the replacement can still be overwritten. The timestamped backup preserves the version that was read.
-- **Codex hook block**: `install` manages the lines between `# >>> learning-scientist` and `# <<< learning-scientist` in Codex `config.toml`; anything added inside that block is replaced on reinstall and deleted on uninstall.
+- **Codex hook block**: `install` manages the lines between `# >>> learning-scientist` and `# <<< learning-scientist` in Codex `config.toml` and rewrites them on reinstall; keep your own hooks outside that block.
 - **Injected notes are plain text**: notes are delivered to the model as plain text, and proposal wording is shown as written with a proposal label. This formatting is not a security boundary against prompt injection, and each note carries a header line (status, date, revision id, claim key) visible to the model; read proposals carefully before confirming them.
 - **Pre-release notebooks**: notebooks written by pre-release versions use an older schema; v0.1 leaves them untouched: the CLI, hooks and MCP tools all refuse them (the CLI reports `notebook_schema_outdated`, `doctor` shows `schema_outdated`, hooks inject nothing), and no automatic conversion is provided. Pre-release installs made with a custom `--bin` have no install record, so after reinstalling with a different `--bin` (or uninstalling), their old hook entry stays in the host config; check the host config and remove that entry by hand.
 - **Notebook missing its WAL index**: if a notebook's `notebook.sqlite-wal` file holds unsaved changes but `notebook.sqlite-shm` is missing (for example, after copying only some of the files), every entry point refuses it without creating or modifying the notebook or its side files: CLI commands stop with `notebook_wal_index_missing` (`wal_index_missing` in `doctor`), and hooks and MCP tools report `notebook_wal_index_missing` and inject nothing (hooks still record the refusal reason in their audit log). An empty or absent `-wal` file is read normally without creating any files. To recover, copy back the complete set of notebook files (`notebook.sqlite`, `-wal` and `-shm`) if you still have it; otherwise, with no host session running, run `sqlite3 notebook.sqlite "PRAGMA wal_checkpoint(TRUNCATE);"` once in the notebook directory, then run `learning-scientist doctor`.

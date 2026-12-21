@@ -2,7 +2,7 @@
 
 语言：[English](README.md) | 简体中文 | [繁體中文](README.zh-TW.md)
 
-`learning-scientist` 是面向编程代理的本地优先项目记忆工具，支持**任意本地 stdio MCP 客户端**（MCP 是标准协议，但目前只有 dsh 和 opencode 做过完整实测；VS Code、opencode 等配置模板见 `templates/mcp/`），并为 **Claude Code**、**Codex** 与 **Antigravity（AGY）** 提供钩子适配。
+`learning-scientist` 是面向编程代理的本地优先项目记忆工具，支持**任意本地 stdio MCP 客户端**（MCP 是标准协议；VS Code、opencode 等配置模板见 `templates/mcp/`，`install --host mcp` 也会直接输出含 **Grok Build** 在内的客户端配置片段），并为 **Claude Code**、**Codex**、**Antigravity（AGY）** 与 **OpenCode** 提供钩子适配。
 
 它将已核实的项目规则、决策记录、执行回执与错题笔记保存在本机目录中（默认外置位置与工作区内选项详见下方“笔记本存放位置”一节），通过本地 stdio MCP 服务或薄宿主钩子按需提供项目记忆。
 
@@ -10,14 +10,14 @@
 
 | 平台 | CLI 与 MCP | 宿主钩子 | 单文件二进制状态 |
 |---|---|---|---|
-| macOS | 支持 | 支持（Claude Code、Codex、AGY） | `darwin-arm64` 已本机验证；`darwin-x64` 为交叉编译 |
-| Linux | 支持 | 支持（Claude Code、Codex、AGY；Linux 钩子尚未用真实工具验证） | `linux-x64`、`linux-arm64` 二进制未经真机验证 |
+| macOS | 支持 | 支持（Claude Code、Codex、AGY、OpenCode） | `darwin-arm64` 已本机验证；`darwin-x64` 为交叉编译 |
+| Linux | 支持 | 支持（Claude Code、Codex、AGY、OpenCode；Linux 钩子尚未用真实工具验证） | `linux-x64`、`linux-arm64` 二进制未经真机验证 |
 | Windows | 支持（`install --host mcp`） | 暂不支持 Windows 钩子（`hooks_unsupported_on_windows`） | Windows 11 上的 MCP 路线已用 dsh 和 opencode 实测；VS Code 配置尚未实测 |
 
 ## 两种用法
 
-- **MCP 模式（macOS、Linux、Windows）**：适用于任意本地 stdio MCP 客户端（如 dsh、VS Code、opencode）。纯 MCP 宿主**既不会自动召回也不会自动沉淀**，请把 `templates/mcp/rules.md` 里的规则放进客户端或项目规则中，指示模型在任务开始时调用 `ls_recall`、沉淀提议或原始线索时调用 `ls_propose` / `ls_raw_add`，并在提示积压时调用 `ls_consolidate`。
-- **钩子模式（macOS、Linux）**：为 **Claude Code**、**Codex** 或 **Antigravity（AGY）** 安装薄钩子，在每轮对话自动按需注入项目记忆（当 `tagTable: true` 时一并附带标签表与 `Consolidation pending` 积压提示）并记录命令执行回执。
+- **MCP 模式（macOS、Linux、Windows）**：适用于任意本地 stdio MCP 客户端（如 dsh、VS Code、opencode、**Grok Build**）。纯 MCP 宿主**既不会自动召回也不会自动沉淀**，请把 `templates/mcp/rules.md` 里的规则放进客户端或项目规则中，指示模型在任务开始时调用 `ls_recall`、沉淀提议或原始线索时调用 `ls_propose` / `ls_raw_add`，并在提示积压时调用 `ls_consolidate`。**Grok Build** 请用 MCP 接入（不安装 Grok 钩子），并建议在项目规则里写一句“开始任务前先用记忆工具查一下”。
+- **钩子模式（macOS、Linux）**：为 **Claude Code**、**Codex**、**Antigravity（AGY）** 或 **OpenCode** 安装薄钩子，在每轮对话自动按需注入项目记忆（当 `tagTable: true` 时一并附带标签表与 `Consolidation pending` 积压提示）并记录命令执行回执。
 
 ### 谁做什么
 
@@ -78,7 +78,7 @@ learning-scientist update         # 以后升级
 
 ### 方式一：仅 MCP 模式安装（macOS、Linux、Windows）
 
-使用 `learning-scientist install --host mcp` 仅登记 `mcp.json` 并输出可直接粘贴的客户端配置（`mcpServers`、`vscode`、`opencode`），不读写任何宿主钩子配置：
+使用 `learning-scientist install --host mcp` 仅登记 `mcp.json` 并输出可直接粘贴的客户端配置（`mcpServers`、`vscode`、`opencode`、`grok`），不读写任何宿主钩子配置：
 
 1. 先空跑预览（零写入），确认后加 `--apply` 写入：
 
@@ -94,7 +94,7 @@ learning-scientist install --host mcp --workspace /abs/path/to/project --princip
 .\learning-scientist.exe install --host mcp --workspace C:\path\to\project --principal owner --bin C:\path\to\learning-scientist.exe --apply
 ```
 
-2. 将输出的 `clientConfigs` 中对应片段（`mcpServers`、`vscode` 或 `opencode`）粘贴到客户端配置中，并按 `templates/mcp/rules.md` 配置召回提示。
+2. 将输出的 `clientConfigs` 中对应片段（`mcpServers`、`vscode`、`opencode` 或粘贴进 `~/.grok/config.toml` 的 `grok.toml`）粘贴到客户端配置中，并按 `templates/mcp/rules.md` 配置召回提示；使用 **Grok Build** 时，建议在项目规则里写一句“开始任务前先用记忆工具查一下”。
 3. 在你自己的交互式终端中运行 `remember --apply` 并输入 `yes` 确认，完成工作区授权与首条规则写入：
 
 ```powershell
@@ -129,6 +129,7 @@ learning-scientist install \
 ```
 
 - **Codex**：执行 `learning-scientist install --host codex ... --apply` 后，仍需在 Codex 内手动确认钩子信任，钩子才会生效。
+- **OpenCode**：执行 `learning-scientist install --host opencode --workspace /abs/path/to/project --principal owner --apply`（无需 `--host-version`），会在工作区写入 `<workspace>/.opencode/plugins/learning-scientist.js` 并在工作区外写入钩子配置。
 - **钩子 `tagTable` 开关与升级**：新安装会向各宿主钩子配置写入 `tagTable: true`；已安装的旧配置不会自动升级，需重新运行 `learning-scientist install ... --apply`（或在钩子配置中手动添加 `"tagTable": true`）才会开启钩子标签表与积压提示。
 - **MCP 登记**：`install` 会写入 `~/.learning-scientist/config/mcp.json` 并打印 `mcpServerCommand`，但不会自动修改宿主的 MCP 列表；请按打印出的命令手动登记（参考 `templates/mcp/` 模板）。除非宿主会在项目目录中启动 MCP 服务，否则请在参数末尾追加 `"--workspace", "/abs/path/to/project"`。如果你设置了 `LEARNING_SCIENTIST_HOME`，请在 MCP 服务的环境变量中设置相同的值。
 
@@ -307,7 +308,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `workspaces/`：外置 SQLite 笔记本与附属状态文件（`~/.learning-scientist/workspaces/`）
   - `ui-settings.json`：可选的本地页面界面与召回设置（`language`、`theme`、`homePage`、`openLastProject`、`lastProject`、`recallBudgetBytes`、`tagTable`、`projects`）
 
-## 已知限制（v0.6.1）
+## 已知限制（v0.7.0）
 
 - **Linux 钩子尚未用真实工具验证**：Linux 上的宿主钩子目前仅有自动化测试，尚未在真实 Linux 环境下用真实 Claude Code、Codex 或 AGY 验证。
 - **`update` 依赖 npm 主包与平台包均已发布**：`learning-scientist update` 仅在 npm 上同时发布了主包 `learning-scientist` 与对应平台二进制包后方可完成升级。
@@ -317,7 +318,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 - **以声明的宿主版本为准**：钩子信任安装时通过 `--host-version` 声明的版本，不检测宿主升级；区间内的升级无需操作，宿主出新的主版本且不在矩阵内时请运行 `learning-scientist uninstall --apply`。
 - **AGY 会话记录读取**：同一会话第二轮起（第一轮只记录起始位置），钩子都会从 AGY 数据目录读取该会话的记录以推进游标，即使工作区尚未授权或已撤销授权；未授权时读到的内容不保存、不注入。
 - **安装期间编辑宿主配置**：`install --apply` 与 `uninstall --apply` 写入期间持有独占锁文件 `~/.learning-scientist/config/install.lock`，两条这类命令不会同时写入；后来的一条报 `install_in_progress` 并给出锁文件路径。如果确认没有安装或卸载正在运行（例如进程异常退出后），删除该文件再重新运行。写入前还会重新读取宿主配置，内容变化则报 `host_config_changed`（重新运行即可）；任何一步失败时，`install` 会恢复它已替换的钩子配置和 `mcp.json`（以及安装记录），但内容已被改动的文件保持不动。锁对其他程序无效：其他程序在最后一次重新读取到替换文件之间的短暂窗口内对宿主配置所做的修改仍可能被覆盖；带时间戳的备份保存的是读取到的那个版本。
-- **Codex 钩子块**：`install` 管理 Codex `config.toml` 中 `# >>> learning-scientist` 与 `# <<< learning-scientist` 之间的行；在这段内添加的内容，重装时会被替换、卸载时会被删除。
+- **Codex 钩子块**：`install` 管理 Codex `config.toml` 中 `# >>> learning-scientist` 与 `# <<< learning-scientist` 之间的行，重装时会重写；自己的钩子请写在该块之外。
 - **注入的笔记是纯文本**：笔记以纯文本形式交给模型，提议的措辞原样显示，并标注为提议；这种格式不是防范提示注入的安全边界，且每条笔记带有模型可以看到的头部行（状态、日期、修订号、claimKey）；确认前请先仔细阅读提议内容。
 - **预发布版的笔记本**：预发布版本写入的笔记本使用较旧的格式；v0.1 不改动它们：命令行、钩子和 MCP 工具都会拒绝（命令行报告 `notebook_schema_outdated`，`doctor` 显示 `schema_outdated`，钩子不注入内容），也不提供自动转换。预发布版用自定义 `--bin` 安装的，没有安装记录，因此换一个 `--bin` 重装（或卸载）后，旧的钩子条目会留在宿主配置里；请自行核对宿主配置并手动删除该条目。
 - **笔记本缺少 WAL 索引**：如果笔记本的 `notebook.sqlite-wal` 中有尚未合并的修改，而 `notebook.sqlite-shm` 缺失（例如只复制了部分文件），所有入口都会拒绝，不创建或修改笔记本及其附属文件：命令行报 `notebook_wal_index_missing`（`doctor` 显示 `wal_index_missing`），钩子与 MCP 工具报告 `notebook_wal_index_missing`，不注入内容（钩子仍会在审计日志中记下拒绝原因）。`-wal` 为空或不存在时照常读取，不产生任何文件。恢复方法：如果还有完整的笔记本文件（`notebook.sqlite`、`-wal` 与 `-shm`），整组复制回来；否则在没有宿主会话运行时，于笔记本目录执行一次 `sqlite3 notebook.sqlite "PRAGMA wal_checkpoint(TRUNCATE);"`，再运行 `learning-scientist doctor`。

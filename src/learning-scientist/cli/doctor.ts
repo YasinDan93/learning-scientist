@@ -11,7 +11,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { loadAgyHookConfig } from "../host/agy/hook-entry.ts";
 import { assessAgyVersion } from "../host/agy/version-matrix.ts";
 import { loadClaudeHookConfig } from "../host/claude-code/hook-entry.ts";
@@ -22,9 +22,10 @@ import {
   isNonEmptyAbsolutePath,
 } from "../host/codex/trusted-paths.ts";
 import { assessCodexVersion } from "../host/codex/version-matrix.ts";
+import { loadOpencodeHookConfig } from "../host/opencode/hook-entry.ts";
 import { withLearningStorage } from "../session/storage-locator.ts";
 import { inspectWorkspaceNotebook } from "../session/workspace-store.ts";
-import { findRegisteredHostCommand } from "./host-config.ts";
+import { findRegisteredHostCommand, findRegisteredOpencodeBinary } from "./host-config.ts";
 import { knownOwnedHookCommands, type CliCommandOutput } from "./install.ts";
 import {
   buildHookMarker,
@@ -117,6 +118,9 @@ function resolveDirRealpath(rawPath: unknown): string | null {
 }
 
 function checkVersionSupported(host: SupportedHost, version: string | null): boolean {
+  if (host === "opencode") {
+    return true;
+  }
   if (version === null) {
     return false;
   }
@@ -129,11 +133,7 @@ function checkVersionSupported(host: SupportedHost, version: string | null): boo
   return assessAgyVersion(version).status === "supported";
 }
 
-function checkBinaryStatus(command: string | null): DoctorBinaryStatus {
-  if (command === null) {
-    return "unknown";
-  }
-  const binPath = extractBinaryFromCommand(command);
+function checkBinaryPathStatus(binPath: string | null): DoctorBinaryStatus {
   if (binPath === null) {
     return "unknown";
   }
@@ -153,6 +153,29 @@ function checkBinaryStatus(command: string | null): DoctorBinaryStatus {
     }
   }
   return "ok";
+}
+
+function checkBinaryStatus(command: string | null): DoctorBinaryStatus {
+  if (command === null) {
+    return "unknown";
+  }
+  return checkBinaryPathStatus(extractBinaryFromCommand(command));
+}
+
+function isOpencodePluginDirSafe(pluginPath: string): boolean {
+  const pluginsDir = dirname(pluginPath);
+  const opencodeDir = dirname(pluginsDir);
+  for (const dir of [opencodeDir, pluginsDir]) {
+    try {
+      const st = lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function checkAuthorization(
@@ -230,6 +253,17 @@ function inspectDoctorTarget(input: {
         effectiveStorageRoot = loaded.config.storageRoot;
       }
     }
+  } else if (host === "opencode") {
+    const loaded = loadOpencodeHookConfig(hookConfigPath, forbiddenRoots, env);
+    if (loaded.ok) {
+      configValid = true;
+      workspace = resolveDirRealpath(loaded.config.workspace);
+      hostVersion = loaded.config.opencodeVersion ?? null;
+      principal = loaded.config.authenticatedPrincipal.trim();
+      if (loaded.config.storageRoot !== undefined) {
+        effectiveStorageRoot = loaded.config.storageRoot;
+      }
+    }
   } else {
     const loaded = loadAgyHookConfig(hookConfigPath, forbiddenRoots, env);
     if (loaded.ok) {
@@ -254,7 +288,9 @@ function inspectDoctorTarget(input: {
           ? "claudeCodeVersion"
           : host === "codex"
             ? "codexVersion"
-            : "agyVersion";
+            : host === "opencode"
+              ? "opencodeVersion"
+              : "agyVersion";
       if (typeof raw[versionKey] === "string") {
         hostVersion = raw[versionKey] as string;
       }
@@ -264,26 +300,44 @@ function inspectDoctorTarget(input: {
   const versionSupported = checkVersionSupported(host, hostVersion);
 
   let registered = false;
-  let matchedCommand: string | null = null;
-  const quotedCfg = shellQuotePath(hookConfigPath);
+  let binary: DoctorBinaryStatus = "unknown";
   const hostConfigPath = resolveHostConfigPath(host, env, userHome, workspace);
-  if (quotedCfg !== null && hostConfigPath !== null) {
-    const marker = buildHookMarker(host, quotedCfg);
-    const ownedCommands = knownOwnedHookCommands({ host, lsHome, hookConfigPath, env });
-    try {
-      const st = lstatSync(hostConfigPath);
-      if (!st.isSymbolicLink() && st.isFile()) {
-        const rawHostText = readFileSync(hostConfigPath, "utf8");
-        matchedCommand = findRegisteredHostCommand(host, rawHostText, marker, ownedCommands);
-        registered = matchedCommand !== null;
+  if (host === "opencode") {
+    let opencodeBin: string | null = null;
+    if (hostConfigPath !== null && isOpencodePluginDirSafe(hostConfigPath)) {
+      try {
+        const st = lstatSync(hostConfigPath);
+        if (!st.isSymbolicLink() && st.isFile()) {
+          const rawHostText = readFileSync(hostConfigPath, "utf8");
+          opencodeBin = findRegisteredOpencodeBinary(rawHostText, hookConfigPath);
+          registered = opencodeBin !== null;
+        }
+      } catch {
+        registered = false;
+        opencodeBin = null;
       }
-    } catch {
-      registered = false;
-      matchedCommand = null;
     }
+    binary = checkBinaryPathStatus(opencodeBin);
+  } else {
+    let matchedCommand: string | null = null;
+    const quotedCfg = shellQuotePath(hookConfigPath);
+    if (quotedCfg !== null && hostConfigPath !== null) {
+      const marker = buildHookMarker(host, quotedCfg);
+      const ownedCommands = knownOwnedHookCommands({ host, lsHome, hookConfigPath, env });
+      try {
+        const st = lstatSync(hostConfigPath);
+        if (!st.isSymbolicLink() && st.isFile()) {
+          const rawHostText = readFileSync(hostConfigPath, "utf8");
+          matchedCommand = findRegisteredHostCommand(host, rawHostText, marker, ownedCommands);
+          registered = matchedCommand !== null;
+        }
+      } catch {
+        registered = false;
+        matchedCommand = null;
+      }
+    }
+    binary = checkBinaryStatus(matchedCommand);
   }
-
-  const binary = checkBinaryStatus(matchedCommand);
 
   let authorization: DoctorAuthorizationStatus = "unknown";
   if (configValid && workspace !== null && principal !== null) {

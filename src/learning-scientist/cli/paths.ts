@@ -10,16 +10,22 @@ import {
   workspaceProjectNamespace,
 } from "../session/storage-locator.ts";
 
-export type SupportedHost = "claude-code" | "codex" | "agy";
+export type SupportedHost = "claude-code" | "codex" | "agy" | "opencode";
 
 export const SUPPORTED_HOSTS: readonly SupportedHost[] = Object.freeze([
   "claude-code",
   "codex",
   "agy",
+  "opencode",
 ]);
 
 export function isSupportedHost(value: unknown): value is SupportedHost {
-  return value === "claude-code" || value === "codex" || value === "agy";
+  return (
+    value === "claude-code" ||
+    value === "codex" ||
+    value === "agy" ||
+    value === "opencode"
+  );
 }
 
 // P-1: User home directory from env.HOME (or env.USERPROFILE on Windows) when absolute, else os.homedir().
@@ -116,6 +122,9 @@ export function resolveHostConfigPath(
   }
   if (realWorkspace === null) {
     return null;
+  }
+  if (host === "opencode") {
+    return join(realWorkspace, ".opencode", "plugins", "learning-scientist.js");
   }
   return join(realWorkspace, ".agents", "hooks.json");
 }

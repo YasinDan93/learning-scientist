@@ -433,6 +433,27 @@ export function runClaudeHookEntry(input: ClaudeHookEntryInput): ClaudeHookEntry
         const auditPromptId = isValidHostId(parsed.prompt_id) ? parsed.prompt_id : null;
         const hookEventName = parsed.hook_event_name;
 
+        const grokHookEvent = (input.env ?? process.env).GROK_HOOK_EVENT;
+        if (
+          typeof grokHookEvent === "string" &&
+          grokHookEvent.trim().length > 0 &&
+          typeof parsed.hookEventName === "string"
+        ) {
+          const auditCallId = isValidHostId(parsed.tool_use_id) ? parsed.tool_use_id : null;
+          return finish({
+            event:
+              hookEventName === "UserPromptSubmit" ||
+              hookEventName === "PostToolUse" ||
+              hookEventName === "PostToolUseFailure"
+                ? hookEventName
+                : null,
+            reason: "foreign_host",
+            sessionId: auditSessionId,
+            promptId: auditPromptId,
+            callId: auditCallId,
+          });
+        }
+
         if (hookEventName === "UserPromptSubmit") {
           const versionAssessment = assessClaudeCodeVersion(config.claudeCodeVersion);
           const runtime = createClaudeHookRuntime({

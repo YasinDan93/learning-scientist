@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0 - 2026-12-22
+
+### Added
+
+- **OpenCode hooks** (`install | uninstall | doctor | hook` accept `--host opencode`): a zero-dependency workspace plugin injects matching notes once per prompt and records `bash` exit codes as receipts, using the same recall, authorization and budget rules as the Claude Code hook. No host version ceiling.
+- `install --host mcp` prints a Grok Build `config.toml` snippet (`clientConfigs.grok`).
+
+### Fixed
+
+- The Claude Code hook stays silent when executed by Grok Build.
+- The settings view notes that values shown beside an unsaved draft may be outdated.
+
 ## 0.6.1 - 2026-12-21
 
 ### Fixed

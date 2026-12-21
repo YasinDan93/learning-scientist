@@ -273,7 +273,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     reset: ["还原", "還原", "Reset"],
     saved: ["已保存", "已儲存", "Saved"],
     noChanges: ["当前没有未保存的改动。", "目前沒有未儲存的變動。", "No unsaved changes."],
-    settingsRefreshUnsaved: ["有未保存的改动，请先保存或还原再刷新", "有未儲存的變動，請先儲存或還原再重新整理", "You have unsaved changes. Save or reset before refreshing."],
+    settingsRefreshUnsaved: ["有未保存的改动，当前显示的值可能已被别处更新；请先保存或还原再刷新。", "有未儲存的變動，目前顯示的值可能已被別處更新；請先儲存或還原再重新整理。", "You have unsaved changes; values shown here may have been updated elsewhere. Save or reset before refreshing."],
     diffTitle: ["即将保存的改动", "即將儲存的變動", "Pending changes"],
     settingsNote: ["仅修改 ~/.learning-scientist/ui-settings.json，不改动笔记库或任何工具配置；召回设置在下次召回时立即生效。", "僅修改 ~/.learning-scientist/ui-settings.json，不改動筆記本或任何工具設定；召回設定將於下次召回時立即生效。", "Only updates ~/.learning-scientist/ui-settings.json; notebooks and host configs are never modified. Recall settings take effect on the next recall."],
     agentNotice: ["当前处于代理环境中：设置改动仅在本次页面生效，不写入磁盘。", "目前處於代理環境中：設定變動僅在本次頁面生效，不寫入磁碟。", "Running inside an agent environment: setting changes apply only to this page session and are not saved to disk."],
@@ -707,6 +707,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     if (via === "claude-code") return "Claude Code " + t("hookSuffix");
     if (via === "codex") return "Codex " + t("hookSuffix");
     if (via === "agy") return "AGY " + t("hookSuffix");
+    if (via === "opencode") return "OpenCode " + t("hookSuffix");
     return t("viaUnknown");
   }
 
@@ -714,6 +715,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     if (host === "claude-code") return "Claude Code";
     if (host === "codex") return "Codex";
     if (host === "agy") return "AGY";
+    if (host === "opencode") return "OpenCode";
     return host;
   }
 
@@ -3705,14 +3707,23 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     }, 50);
   }
 
+  function handlePageReturn() {
+    if (initialized && viewMode === "settings" && hasUnsavedSettingsChanges()) {
+      settingsRefreshBlocked = true;
+      updateSettingsRefreshNotice();
+      return;
+    }
+    scheduleAutoRefresh();
+  }
+
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
-      scheduleAutoRefresh();
+      handlePageReturn();
     }
   });
 
   window.addEventListener("focus", () => {
-    scheduleAutoRefresh();
+    handlePageReturn();
   });
 
   function handleExternalHashNavigation() {

@@ -19,6 +19,7 @@ import {
   CODEX_VERSION_MATRIX_REVISION,
   SUPPORTED_CODEX_CLI_VERSIONS,
 } from "../host/codex/version-matrix.ts";
+import { runOpencodeHookEntry } from "../host/opencode/hook-entry.ts";
 import { runLearningMcpBin } from "../mcp/bin.ts";
 import { runStorageMigrationCli } from "../session/storage-migration.ts";
 import { runDoctorCommand } from "./doctor.ts";
@@ -54,7 +55,7 @@ import {
 } from "./trim.ts";
 import { runUiCliForeground } from "../ui/server.ts";
 
-export const LEARNING_SCIENTIST_VERSION = "0.6.1";
+export const LEARNING_SCIENTIST_VERSION = "0.7.0";
 
 export interface LearningScientistCliInput {
   readonly argv: readonly string[];
@@ -78,8 +79,8 @@ const USAGE_TEXT = [
   "  version | --version",
   "  update",
   "  self-install",
-  "  hook <claude-code|codex|agy> [hook-args...]",
-  "  install --host <H> --workspace <W> --principal <P> --host-version <V> [--agy-data-dir <D>] [--bin <B>] [--apply]",
+  "  hook <claude-code|codex|agy|opencode> [hook-args...]",
+  "  install --host <H> --workspace <W> --principal <P> [--host-version <V>] [--agy-data-dir <D>] [--bin <B>] [--apply]",
   "  install --host mcp --workspace <W> --principal <P> [--bin <B>] [--apply]",
   "  uninstall --host <H> --workspace <W> [--apply]",
   "  doctor [--host <H> --workspace <W>]",
@@ -183,6 +184,10 @@ function dispatchHook(
     }
     if (host === "codex") {
       const res = runCodexHookEntry(common);
+      return { exitCode: 0, stdout: res.stdout, stderr: "" };
+    }
+    if (host === "opencode") {
+      const res = runOpencodeHookEntry(common);
       return { exitCode: 0, stdout: res.stdout, stderr: "" };
     }
     const res = runAgyHookEntry(common);

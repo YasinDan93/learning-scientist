@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findRegisteredHostCommand } from "../cli/host-config.ts";
+import { findRegisteredHostCommand, findRegisteredOpencodeBinary } from "../cli/host-config.ts";
 import { knownOwnedHookCommands } from "../cli/install.ts";
 import {
   auditLogPathFor,
@@ -41,6 +41,7 @@ import {
   isNonEmptyAbsolutePath,
 } from "../host/codex/trusted-paths.ts";
 import { assessCodexVersion } from "../host/codex/version-matrix.ts";
+import { loadOpencodeHookConfig } from "../host/opencode/hook-entry.ts";
 import { loadLearningMcpConfig } from "../mcp/config.ts";
 import { SERVER_VERSION } from "../mcp/server.ts";
 import {
@@ -147,7 +148,7 @@ export interface UiNoteDetail extends UiNoteListItem {
   readonly sources: readonly UiNoteSourceItem[];
 }
 
-export type RecallVia = "cli" | "mcp" | "claude-code" | "codex" | "agy" | "unknown";
+export type RecallVia = "cli" | "mcp" | "claude-code" | "codex" | "agy" | "opencode" | "unknown";
 
 export interface UiRecallRecordNote {
   readonly claimKey: string;
@@ -558,6 +559,9 @@ function collectHookWorkspaceRealPaths(ctx: UiContext): Set<string> {
       if (loaded.ok) workspacePath = resolveDirRealpath(loaded.config.workspace);
     } else if (host === "codex") {
       const loaded = loadCodexHookConfig(cfgPath, ctx.forbiddenRoots);
+      if (loaded.ok) workspacePath = resolveDirRealpath(loaded.config.workspace);
+    } else if (host === "opencode") {
+      const loaded = loadOpencodeHookConfig(cfgPath, ctx.forbiddenRoots, ctx.env);
       if (loaded.ok) workspacePath = resolveDirRealpath(loaded.config.workspace);
     } else {
       const loaded = loadAgyHookConfig(cfgPath, ctx.forbiddenRoots, ctx.env);
@@ -1081,6 +1085,7 @@ export function inferViaFromDeliveryId(deliveryId: string): RecallVia {
   if (deliveryId.startsWith("dlv-claude-")) return "claude-code";
   if (deliveryId.startsWith("dlv-codex-")) return "codex";
   if (deliveryId.startsWith("dlv-agy-")) return "agy";
+  if (deliveryId.startsWith("dlv-opencode-")) return "opencode";
   return "unknown";
 }
 
@@ -1343,15 +1348,16 @@ export function getProjectPending(
 }
 
 function checkVersionSupported(host: SupportedHost, version: string | null): boolean {
+  if (host === "opencode") return true;
   if (version === null) return false;
   if (host === "claude-code") return assessClaudeCodeVersion(version).status === "supported";
   if (host === "codex") return assessCodexVersion(version).status === "supported";
   return assessAgyVersion(version).status === "supported";
 }
 
-function checkBinaryStatus(command: string | null): "ok" | "missing" | "not_executable" | "unknown" {
-  if (command === null) return "unknown";
-  const binPath = extractBinaryFromCommand(command);
+function checkBinaryPathStatus(
+  binPath: string | null,
+): "ok" | "missing" | "not_executable" | "unknown" {
   if (binPath === null) return "unknown";
   try {
     if (!statSync(binPath).isFile()) return "missing";
@@ -1366,6 +1372,25 @@ function checkBinaryStatus(command: string | null): "ok" | "missing" | "not_exec
     }
   }
   return "ok";
+}
+
+function checkBinaryStatus(command: string | null): "ok" | "missing" | "not_executable" | "unknown" {
+  if (command === null) return "unknown";
+  return checkBinaryPathStatus(extractBinaryFromCommand(command));
+}
+
+function isOpencodePluginDirSafe(pluginPath: string): boolean {
+  const pluginsDir = dirname(pluginPath);
+  const opencodeDir = dirname(pluginsDir);
+  for (const dir of [opencodeDir, pluginsDir]) {
+    try {
+      const st = lstatSync(dir);
+      if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function inspectDoctorHostReadOnly(
@@ -1407,6 +1432,15 @@ function inspectDoctorHostReadOnly(
       principal = loaded.config.authenticatedPrincipal.trim();
       if (loaded.config.storageRoot !== undefined) effectiveStorageRoot = loaded.config.storageRoot;
     }
+  } else if (host === "opencode") {
+    const loaded = loadOpencodeHookConfig(hookConfigPath, ctx.forbiddenRoots, ctx.env);
+    if (loaded.ok) {
+      configValid = true;
+      workspace = resolveDirRealpath(loaded.config.workspace);
+      hostVersion = loaded.config.opencodeVersion ?? null;
+      principal = loaded.config.authenticatedPrincipal.trim();
+      if (loaded.config.storageRoot !== undefined) effectiveStorageRoot = loaded.config.storageRoot;
+    }
   } else {
     const loaded = loadAgyHookConfig(hookConfigPath, ctx.forbiddenRoots, ctx.env);
     if (loaded.ok) {
@@ -1426,7 +1460,9 @@ function inspectDoctorHostReadOnly(
           ? "claudeCodeVersion"
           : host === "codex"
             ? "codexVersion"
-            : "agyVersion";
+            : host === "opencode"
+              ? "opencodeVersion"
+              : "agyVersion";
       if (typeof raw[versionKey] === "string") {
         hostVersion = raw[versionKey] as string;
       }
@@ -1436,31 +1472,49 @@ function inspectDoctorHostReadOnly(
   const versionSupported = checkVersionSupported(host, hostVersion);
 
   let registered = false;
-  let matchedCommand: string | null = null;
-  const quotedCfg = shellQuotePath(hookConfigPath);
+  let binary: "ok" | "missing" | "not_executable" | "unknown" = "unknown";
   const hostConfigPath = resolveHostConfigPath(host, ctx.env, ctx.userHome, workspace);
-  if (quotedCfg !== null && hostConfigPath !== null) {
-    const marker = buildHookMarker(host, quotedCfg);
-    const ownedCommands = knownOwnedHookCommands({
-      host,
-      lsHome: ctx.lsHome,
-      hookConfigPath,
-      env: ctx.env,
-    });
-    try {
-      const st = lstatSync(hostConfigPath);
-      if (!st.isSymbolicLink() && st.isFile()) {
-        const rawHostText = readFileSync(hostConfigPath, "utf8");
-        matchedCommand = findRegisteredHostCommand(host, rawHostText, marker, ownedCommands);
-        registered = matchedCommand !== null;
+  if (host === "opencode") {
+    let opencodeBin: string | null = null;
+    if (hostConfigPath !== null && isOpencodePluginDirSafe(hostConfigPath)) {
+      try {
+        const st = lstatSync(hostConfigPath);
+        if (!st.isSymbolicLink() && st.isFile()) {
+          const rawHostText = readFileSync(hostConfigPath, "utf8");
+          opencodeBin = findRegisteredOpencodeBinary(rawHostText, hookConfigPath);
+          registered = opencodeBin !== null;
+        }
+      } catch {
+        registered = false;
+        opencodeBin = null;
       }
-    } catch {
-      registered = false;
-      matchedCommand = null;
     }
+    binary = checkBinaryPathStatus(opencodeBin);
+  } else {
+    let matchedCommand: string | null = null;
+    const quotedCfg = shellQuotePath(hookConfigPath);
+    if (quotedCfg !== null && hostConfigPath !== null) {
+      const marker = buildHookMarker(host, quotedCfg);
+      const ownedCommands = knownOwnedHookCommands({
+        host,
+        lsHome: ctx.lsHome,
+        hookConfigPath,
+        env: ctx.env,
+      });
+      try {
+        const st = lstatSync(hostConfigPath);
+        if (!st.isSymbolicLink() && st.isFile()) {
+          const rawHostText = readFileSync(hostConfigPath, "utf8");
+          matchedCommand = findRegisteredHostCommand(host, rawHostText, marker, ownedCommands);
+          registered = matchedCommand !== null;
+        }
+      } catch {
+        registered = false;
+        matchedCommand = null;
+      }
+    }
+    binary = checkBinaryStatus(matchedCommand);
   }
-
-  const binary = checkBinaryStatus(matchedCommand);
 
   let authorization: UiDoctorEntry["authorization"] = "unknown";
   if (configValid && workspace !== null && principal !== null) {
@@ -1658,21 +1712,38 @@ export function getProjectHealth(
     };
   };
 
+  const opencodeDoc = doctorByHost.get("opencode");
+  const opencodeHookInstalled = opencodeDoc !== undefined;
+  const opencodeHookHealthy = opencodeDoc !== undefined && isDoctorEntryHealthy(opencodeDoc);
+  const opencodeHookLast = lastDeliveryByVia.get("opencode") ?? null;
+  const opencodeMcpLast = opencodeMcp ? (lastDeliveryByVia.get("mcp") ?? null) : null;
+  const opencodeLastDelivery =
+    opencodeHookLast !== null && opencodeMcpLast !== null
+      ? opencodeHookLast >= opencodeMcpLast
+        ? opencodeHookLast
+        : opencodeMcpLast
+      : (opencodeHookLast ?? opencodeMcpLast);
+  const opencodeFix = !ctx.copyableCommands
+    ? null
+    : opencodeHookInstalled && !opencodeHookHealthy
+      ? `${programPrefix} doctor --host opencode --workspace ${qWs}`
+      : opencodeMcp && !inMcpConfig
+        ? `${programPrefix} install --host mcp --workspace ${qWs} --apply`
+        : null;
+
   const hosts: UiHostHealth[] = [
     buildHookHostHealth("claude-code", claudeRules),
     buildHookHostHealth("codex", agentsRules),
     buildHookHostHealth("agy", agentsRules),
     {
       host: "opencode",
-      installed: opencodeMcp,
-      hooks: false,
+      installed: opencodeHookInstalled || opencodeMcp,
+      hooks: Boolean(opencodeDoc?.registered && opencodeDoc?.configValid),
       mcp: opencodeMcp,
       rules: agentsRules,
-      lastDelivery: lastDeliveryByVia.get("mcp") ?? null,
-      fix:
-        ctx.copyableCommands && opencodeMcp && !inMcpConfig
-          ? `${programPrefix} install --host mcp --workspace ${qWs} --apply`
-          : null,
+      lastDelivery: opencodeLastDelivery,
+      fix: opencodeFix,
+      recentRefusals: readRecentHookRefusals(ctx.lsHome, "opencode", project.id),
     },
   ];
 

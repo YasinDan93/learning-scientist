@@ -2,6 +2,10 @@
 // Handles Claude Code JSON, Codex line-preserving TOML blocks, and AGY workspace hooks JSON.
 // Purely erasable TypeScript (Node & Bun compatible). Zero regex literals. Zero domain vocabulary.
 
+import {
+  hasOpencodePluginOwnershipMarker,
+  inspectOpencodePlugin,
+} from "../host/opencode/plugin-template.ts";
 import { checkJsonPreservation, type JsonAstNode } from "./fs-write.ts";
 import type { SupportedHost } from "./paths.ts";
 
@@ -787,6 +791,43 @@ function findAgyRegisteredCommand(
   return agyGroupFindOwnedCommand(group, ownedSet);
 }
 
+// ---- OpenCode managed plugin file -------------------------------------------------------------
+
+function mergeOpencodePluginConfig(
+  rawText: string | null,
+  pluginContent: string,
+): HostConfigTransformResult {
+  if (rawText !== null && !hasOpencodePluginOwnershipMarker(rawText)) {
+    return { ok: false, error: "host_config_conflict" };
+  }
+  if (rawText !== null && rawText === pluginContent) {
+    return { ok: true, nextText: pluginContent, change: "unchanged" };
+  }
+  return {
+    ok: true,
+    nextText: pluginContent,
+    change: rawText === null ? "added" : "updated",
+  };
+}
+
+function removeOpencodePluginConfig(rawText: string | null): HostConfigTransformResult {
+  if (rawText === null) {
+    return { ok: true, nextText: null, change: "unchanged" };
+  }
+  if (!hasOpencodePluginOwnershipMarker(rawText)) {
+    return { ok: true, nextText: rawText, change: "unchanged" };
+  }
+  return { ok: true, nextText: null, change: "removed" };
+}
+
+export function findRegisteredOpencodeBinary(
+  rawText: string,
+  expectedHookConfigPath: string,
+): string | null {
+  const inspected = inspectOpencodePlugin(rawText, expectedHookConfigPath);
+  return inspected !== null ? inspected.binPath : null;
+}
+
 // ---- Public dispatchers -----------------------------------------------------------------------
 
 export function mergeHostConfig(input: {
@@ -796,6 +837,7 @@ export function mergeHostConfig(input: {
   readonly commands: readonly string[];
   readonly marker: string;
   readonly ownedCommands?: readonly string[];
+  readonly pluginContent?: string;
 }): HostConfigTransformResult {
   if (input.host === "claude-code") {
     const ownedSet = buildOwnedCommandSet(input.ownedCommands, [input.commands[0]!]);
@@ -803,6 +845,9 @@ export function mergeHostConfig(input: {
   }
   if (input.host === "codex") {
     return mergeCodexHostConfig(input.rawText, input.ns, input.commands[0]!);
+  }
+  if (input.host === "opencode") {
+    return mergeOpencodePluginConfig(input.rawText, input.pluginContent ?? "");
   }
   const ownedSet = buildOwnedCommandSet(input.ownedCommands, input.commands);
   return mergeAgyHostConfig(input.rawText, input.commands, ownedSet);
@@ -822,6 +867,9 @@ export function removeHostConfig(input: {
   if (input.host === "codex") {
     return removeCodexHostConfig(input.rawText, input.ns);
   }
+  if (input.host === "opencode") {
+    return removeOpencodePluginConfig(input.rawText);
+  }
   const ownedSet = buildOwnedCommandSet(input.ownedCommands);
   return removeAgyHostConfig(input.rawText, ownedSet);
 }
@@ -838,6 +886,9 @@ export function findRegisteredHostCommand(
   }
   if (host === "codex") {
     return findCodexRegisteredCommand(rawText, marker);
+  }
+  if (host === "opencode") {
+    return findRegisteredOpencodeBinary(rawText, marker);
   }
   const ownedSet = buildOwnedCommandSet(ownedCommands);
   return findAgyRegisteredCommand(rawText, ownedSet);
