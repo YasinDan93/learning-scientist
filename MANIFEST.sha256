@@ -183,7 +183,7 @@ aac0c31c7a2a32ee0dec866e2c53d394db9dea8c03fe0182ab7ad6a466c00fad  ./tests/learni
 3ee909771734ded4e33f64e0e1260ddff6d15fcc525ec11e67d3944db9faf55b  ./tests/learning-scientist/r11-071-frozen.test.ts
 dd8b7a06d513ec5c6f798526ff357e148c8702c59cf5348428f8ca5b53a4221e  ./tests/learning-scientist/r11-071-r2-frozen.test.ts
 d88f7ced52c76be9690511d8b89846f8a7756e6848379e634d5c672424e50e04  ./tests/learning-scientist/r11-080-detail-frozen.test.ts
-f8ad48b758f3671a5d379b9940b6192ba48011df87b7e25fb285f0cede5f94d5  ./tests/learning-scientist/r11-080-frozen.test.ts
+77eaa68c47167a8095d91ae5f633a09c60ec09b565801ac4dd9f82b3f91f0e90  ./tests/learning-scientist/r11-080-frozen.test.ts
 71728ece6ef64f0e8460af3eeebcd3f0786ef24a56054f62b513e64ee5ba7e02  ./tests/learning-scientist/r11-2b-internal.test.ts
 a588c67dc2d69fcf19e05101871dab643150de6b7c036edb29ff2b68bfb72df1  ./tests/learning-scientist/r11-2b1-internal.test.ts
 86a6161a840660cee4e7a724bb913339ca0635a24b567d05138e89e7bd908e5a  ./tests/learning-scientist/r11-a-internal.test.ts

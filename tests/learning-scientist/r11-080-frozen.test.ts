@@ -11,7 +11,8 @@ import { LEARNING_SCIENTIST_VERSION, runLearningScientistCli } from "../../src/l
 const posix = process.platform !== "win32";
 const repo = resolve(import.meta.dir, "../..");
 const npmRoot = existsSync(join(repo, "npm", "build-packages.mjs")) ? repo : join(repo, "docs/learning-scientist/oss/root");
-const nodeBin = realpathSync(spawnSync("sh", ["-c", "command -v node"], { encoding: "utf8" }).stdout?.trim() || "/usr/bin/env");
+// Only the POSIX tests need the real node binary; Windows runs the packaging test alone.
+const nodeBin = posix ? realpathSync(Bun.which("node")!) : "";
 
 let tmp = "";
 let bundle = "";
