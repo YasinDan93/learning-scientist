@@ -251,7 +251,7 @@ learning-scientist ui --port 4310 --no-open
 - **Windows 限制**：頁面中的命令列跳脫僅適用於 POSIX shell。在 Windows（`win32`）上，介面與頁面不產生可直接執行的命令字串或「複製」按鈕（`/api/session` 回傳 `copyableCommands: false`，`pending` 與 `command` 回傳未跳脫的參數清單 `args` 且 `commands`/`command` 為 `null`，`health.hosts[].fix` 為 `null`），頁面改為分項列出參數供使用者在終端機裡自行填寫。
 - **頁面檢視**：專案清單（目前目錄所在專案排第一，顯示待確認數量角標）、**召回紀錄**（最多 200 筆，顯示當時那一版摘要與省略筆數）、**筆記**（後端跨鍵名/摘要/全文/條件/標籤搜尋、單標籤篩選、摘要到全文、版本歷史、關聯與衝突、含改前改後與修改人的糾正紀錄、來源指標，以及僅組合字串不執行的「記一則」與「糾正這則」命令產生器）、**待確認**（提議支援輸入駁回原因即時產生跳脫後的終端機命令、衝突顯示筆數並可跳轉相關筆記）、**健康狀態**（單獨顯示「記憶服務設定」即 `mcp.json` 狀態；已安裝工具靠前展示並於異常時提供可複製的 `doctor` 修復命令，未安裝工具摺疊在「其他支援的接入方式」；`opencode` 依 `opencode.json` 判斷 MCP，Claude Code / Codex / AGY 不啟動子程序查詢而顯示「未檢查」並提供 `claude mcp list` 等檢視命令；在地化唯讀 `doctor`、唯讀自檢、附風險說明的唯讀「撤銷授權」命令產生器以及不含筆記正文的「匯出問題報告」），以及獨立的**設定**頁（介面語言、外觀、預設首頁、直達上次專案及召回設定）。頁面產生的 `learning-scientist` 命令會附帶目前執行程式的完整路徑（不依賴 `PATH`）。目前專案、頁籤與選取項目寫入網址列 `location.hash` 並附頂欄「重新整理」按鈕，重新整理、前進後退與多分頁互不干擾；未提交的表單草稿依專案與修訂號隔離，於切換語言與重新整理後仍會保留。
 - **召回設定（`ui-settings.json`）**：可在設定頁或 `ui-settings.json` 中依全域或單一專案設定 `recallBudgetBytes`（整數 `2000`–`16000` 或 `null`；**上限只能調小**，實際預算取原本上限與設定值的較小者，各用戶端原有上限不變）與 `tagTable`（設為 `false` 時在所有召回路徑移除標籤表，`true` 或預設維持原行為，不會替原本沒有的路徑加上），以及依專案覆蓋 `projects.<id>`（專案覆蓋優先於全域，某欄位傳 `null` 即可回到全域值）。CLI `recall`、MCP `ls_recall` 與三種鉤子每次召回時直接讀取，無需重新啟動或改動宿主設定；無設定檔、檔案損壞或值非法時輸出維持不變。
-- **選用顯示譯文（`display-translations.json`）**：如需在不改動原筆記的前提下於頁面顯示譯文，可在筆記本目錄（`notebook.sqlite` 同層目錄）放置選用檔案 `display-translations.json`：
+- **選用顯示譯文（`display-translations.json` 與 `noteLanguages`）**：筆記正文（召回讀取的內容）一律按原樣儲存，召回從不讀取譯文。如需讓代理在提議筆記時附帶供網頁顯示的譯文，可在設定頁勾選「筆記譯文語言」（全域存於 `ui-settings.json` 的 `noteLanguages`，`"zh-CN"`、`"zh-TW"` 子集，預設 `[]`；新啟動的 MCP 程序會在 `ls_propose` 上增加選用參數 `translations`，要求英文寫 `summary` 並附帶所選語言譯文；預設為空時零額外 token）。命令列 `learning-scientist remember` 與 `learning-scientist proposals confirm` 亦支援明確傳入 `--summary-zh-CN <S>`、`--summary-zh-TW <S>`（無需先勾設定）。確認提議時若未改正文，譯文會跟到確認後的版本；用 `--summary` 改寫正文則不沿用舊譯文（可本次傳入新譯文），撤銷與糾正產生的新版本不沿用舊譯文。譯文原子寫入（不跟隨符號連結、上限 4 MiB）至筆記本目錄（`notebook.sqlite` 同層目錄）的 `display-translations.json`：
 
 ```json
 {
@@ -306,9 +306,9 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `logs/`：最小鉤子與 CLI 稽核日誌（不含提示詞、命令、輸出與筆記正文）
   - `state/`：AGY 會話游標與指紋狀態
   - `workspaces/`：外置 SQLite 筆記本與附屬狀態檔案（`~/.learning-scientist/workspaces/`）
-  - `ui-settings.json`：選用的本機頁面介面與召回設定（`language`、`theme`、`homePage`、`openLastProject`、`lastProject`、`recallBudgetBytes`、`tagTable`、`projects`）
+  - `ui-settings.json`：選用的本機頁面介面與召回設定（`language`、`theme`、`homePage`、`openLastProject`、`lastProject`、`noteLanguages`、`recallBudgetBytes`、`tagTable`、`projects`）
 
-## 已知限制（v0.7.0）
+## 已知限制（v0.7.1）
 
 - **Linux 鉤子尚未用真實工具驗證**：Linux 上的宿主鉤子目前僅有自動化測試，尚未於真實 Linux 環境用真實 Claude Code、Codex 或 AGY 驗證。
 - **`update` 依賴 npm 主套件與平台套件皆已發布**：`learning-scientist update` 僅在 npm 上同時發布了主套件 `learning-scientist` 與對應平台二進位套件後方可完成升級。

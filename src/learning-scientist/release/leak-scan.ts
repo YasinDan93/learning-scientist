@@ -113,7 +113,7 @@ function hasForbiddenExtension(relPath: string): boolean {
   return false;
 }
 
-function containsSecretMarker(content: string): boolean {
+export function containsSecretMarker(content: string): boolean {
   for (let i = 0; i < SECRET_MARKERS.length; i += 1) {
     if (content.includes(SECRET_MARKERS[i]!)) {
       return true;

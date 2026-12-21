@@ -10,6 +10,49 @@ export const MIN_RECALL_BUDGET_BYTES = 2000;
 export const MAX_RECALL_BUDGET_BYTES = 16000;
 export const MAX_UI_SETTINGS_BYTES = 65_536;
 
+export type NoteLanguage = "zh-CN" | "zh-TW";
+export const VALID_NOTE_LANGUAGES: readonly NoteLanguage[] = Object.freeze(["zh-CN", "zh-TW"]);
+const VALID_NOTE_LANGUAGE_SET = new Set<string>(VALID_NOTE_LANGUAGES);
+
+export function isValidNoteLanguages(value: unknown): value is readonly NoteLanguage[] {
+  if (!Array.isArray(value)) {
+    return false;
+  }
+  const seen = new Set<string>();
+  for (let i = 0; i < value.length; i += 1) {
+    const item = value[i];
+    if (typeof item !== "string" || !VALID_NOTE_LANGUAGE_SET.has(item) || seen.has(item)) {
+      return false;
+    }
+    seen.add(item);
+  }
+  return true;
+}
+
+export function parseStoredNoteLanguages(raw: Record<string, unknown>): readonly NoteLanguage[] {
+  return isValidNoteLanguages(raw.noteLanguages) ? [...raw.noteLanguages] : [];
+}
+
+export function readNoteLanguages(lsHome: string): readonly NoteLanguage[] {
+  try {
+    if (typeof lsHome !== "string" || lsHome.length === 0) {
+      return [];
+    }
+    const filePath = join(lsHome, "ui-settings.json");
+    const st = lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_UI_SETTINGS_BYTES) {
+      return [];
+    }
+    const raw: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+    if (!isPlainObject(raw)) {
+      return [];
+    }
+    return parseStoredNoteLanguages(raw);
+  } catch {
+    return [];
+  }
+}
+
 export interface ProjectRecallOverride {
   readonly recallBudgetBytes?: number;
   readonly tagTable?: boolean;

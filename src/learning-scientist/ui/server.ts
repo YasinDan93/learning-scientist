@@ -4,6 +4,7 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { MAX_UI_SETTINGS_BYTES } from "../session/recall-settings.ts";
@@ -23,6 +24,7 @@ import {
   isAgentEnvironment,
   readUiSettings,
   SETTINGS_TOO_LARGE_ERROR,
+  uiSettingsPathFor,
   validateUiSettingsPatch,
   writeUiSettings,
 } from "./settings.ts";
@@ -285,7 +287,16 @@ export function createUiRequestHandler(
         return;
       }
 
-      sendJson(res, 200, readUiSettings(ctx.lsHome), isHead);
+      const currentSettings = readUiSettings(ctx.lsHome);
+      if (
+        currentSettings.noteLanguages.length === 0 &&
+        !existsSync(uiSettingsPathFor(ctx.lsHome))
+      ) {
+        const { noteLanguages: _omit, ...legacyDefault } = currentSettings;
+        sendJson(res, 200, legacyDefault, isHead);
+        return;
+      }
+      sendJson(res, 200, currentSettings, isHead);
       return;
     }
 

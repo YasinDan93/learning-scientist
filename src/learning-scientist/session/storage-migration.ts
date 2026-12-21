@@ -18,6 +18,10 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openSqliteDatabase, type SqliteDatabaseLike } from "../store/sqlite-compat.ts";
 import {
+  DISPLAY_TRANSLATIONS_LOCK_FILES,
+  withDisplayTranslationsLock,
+} from "./display-translations.ts";
+import {
   currentLearningStorageConfig,
   MIGRATION_MARKER_NAME,
   trustedStorageRoot,
@@ -34,9 +38,12 @@ export interface MigrateWorkspaceStorageResult {
   readonly files: MigratedFileDigest[];
 }
 
+const TRANSLATION_LOCK_FILE_SET = new Set<string>(DISPLAY_TRANSLATIONS_LOCK_FILES);
+
 const SKIP_FILES = new Set<string>([
   "notebook.sqlite-wal", "notebook.sqlite-shm",
   "m2-state.lock.sqlite", "m2-state.lock.sqlite-wal", "m2-state.lock.sqlite-shm",
+  ...DISPLAY_TRANSLATIONS_LOCK_FILES,
   MIGRATION_MARKER_NAME,
 ]);
 
@@ -189,91 +196,123 @@ export function migrateWorkspaceStorage(input: MigrateWorkspaceStorageInput): Mi
       return refused("migrated_store_missing", projectNamespace);
     }
 
-    // M-1 steps 5 & 6: lock check, non-regular entry rejection, and pre-open mode snapshot.
-    const legacyStat = lstatSafe(legacyDir);
-    let legacyEntries: string[] = [];
-    const preOpenModes = new Map<string, number>();
-    if (legacyStat.exists) {
-      if (legacyStat.isSymlink || !legacyStat.isDirectory) return refused("unexpected_entry", projectNamespace);
-      if (lstatSafe(join(legacyDir, "m2-state.lock")).exists) return refused("workspace_busy", projectNamespace);
-      legacyEntries = readdirSync(legacyDir).sort(compareCodeUnit);
-      for (const name of legacyEntries) {
-        const st = lstatSafe(join(legacyDir, name));
-        if (!st.exists || st.isSymlink || !st.isFile) return refused("unexpected_entry", projectNamespace);
-        preOpenModes.set(name, st.mode);
-      }
-    } else if (legacyStat.code !== "ENOENT") {
-      return refused("unexpected_entry", projectNamespace);
-    }
-
-    const copyNames = legacyEntries.filter((name) => !SKIP_FILES.has(name));
-
-    // M-1 step 7: ensure trustedRoot and workspaces/ exist with 0700.
-    try {
-      mkdirSync(workspacesDir, { recursive: true, mode: 0o700 });
-      chmodSync(trustedRoot, 0o700);
-      chmodSync(workspacesDir, 0o700);
-      const wsDirStat = lstatSafe(workspacesDir);
-      if (!wsDirStat.exists || wsDirStat.isSymlink || !wsDirStat.isDirectory) {
-        return refused("storage_root_invalid", projectNamespace);
-      }
-    } catch {
-      return refused("storage_root_invalid", projectNamespace);
-    }
-
-    // M-1 step 8: empty workspace adoption.
-    if (copyNames.length === 0) {
-      mkdirSync(extDir, { mode: 0o700 });
-      chmodSync(extDir, 0o700);
-      writeMarkerIfMissing(legacyDir, markerPath, projectNamespace, nowMs);
-      return { status: "adopted_empty", reason: null, projectNamespace, files: [] };
-    }
-
-    // M-1 step 9: stage, verify sqlite + sha256, and atomic rename.
-    const stagingDir = join(workspacesDir, `.staging-${projectNamespace}-${randomUUID().slice(0, 12)}`);
-    const files: MigratedFileDigest[] = [];
-    try {
-      mkdirSync(stagingDir, { mode: 0o700 });
-      for (const name of copyNames) {
-        const srcPath = join(legacyDir, name);
-        const dstPath = join(stagingDir, name);
-        if (name === "notebook.sqlite") {
-          files.push({ name, sha256: copyAndVerifySqlite(srcPath, dstPath) });
-        } else {
-          const srcBytes = readFileSync(srcPath);
-          const srcHex = sha256Hex(srcBytes);
-          writeFileSync(dstPath, srcBytes, { mode: 0o600 });
-          chmodSync(dstPath, 0o600);
-          const dstHex = sha256Hex(readFileSync(dstPath));
-          if (dstHex !== srcHex) throw new Error("sha256_mismatch");
-          files.push({ name, sha256: `sha256:${dstHex}` });
+    // M-1 steps 5..10: when legacyDir exists, hold the translation lock from reading legacyDir
+    // through writing the migration marker so translation writes cannot race with migration.
+    const executeMigrationSteps = (legacyExists: boolean): MigrateWorkspaceStorageResult => {
+      let legacyEntries: string[] = [];
+      const preOpenModes = new Map<string, number>();
+      if (legacyExists) {
+        const extNow = lstatSafe(extDir);
+        if (extNow.exists) {
+          if (extNow.isSymlink || !extNow.isDirectory || realpathSync(extDir) !== extDir) {
+            return refused("external_store_invalid", projectNamespace);
+          }
+          writeMarkerIfMissing(legacyDir, markerPath, projectNamespace, nowMs);
+          return { status: "already_external", reason: null, projectNamespace, files: [] };
+        }
+        if (extNow.code !== "ENOENT" && extNow.code !== "ENOTDIR") {
+          return refused("external_store_invalid", projectNamespace);
+        }
+        const markerNow = lstatSafe(markerPath);
+        if (markerNow.exists || (markerNow.code !== "ENOENT" && markerNow.code !== "ENOTDIR")) {
+          return refused("migrated_store_missing", projectNamespace);
+        }
+        if (lstatSafe(join(legacyDir, "m2-state.lock")).exists) return refused("workspace_busy", projectNamespace);
+        legacyEntries = readdirSync(legacyDir).sort(compareCodeUnit);
+        for (const name of legacyEntries) {
+          const st = lstatSafe(join(legacyDir, name));
+          if (!st.exists || st.isSymlink || !st.isFile) return refused("unexpected_entry", projectNamespace);
+          preOpenModes.set(name, st.mode);
         }
       }
-      chmodSync(stagingDir, 0o700);
-      renameSync(stagingDir, extDir);
-    } catch {
-      try {
-        rmSync(stagingDir, { recursive: true, force: true });
-      } catch {
-        // best-effort staging cleanup
-      }
-      return refused("verification_failed", projectNamespace);
-    }
 
-    // M-1 step 10: write marker and best-effort read-only chmod on old files (never wider than pre-open or current mode, strip write bits, S-4).
-    writeMarkerIfMissing(legacyDir, markerPath, projectNamespace, nowMs);
-    for (const [name, recordedMode] of preOpenModes.entries()) {
-      if (name === MIGRATION_MARKER_NAME) continue;
+      const copyNames = legacyEntries.filter((name) => !SKIP_FILES.has(name));
+
+      // M-1 step 7: ensure trustedRoot and workspaces/ exist with 0700.
       try {
-        const legacyFile = join(legacyDir, name);
-        const st = lstatSafe(legacyFile);
-        if (!st.exists || st.isSymlink || !st.isFile) continue;
-        chmodSync(legacyFile, (recordedMode & st.mode) & 0o555);
+        mkdirSync(workspacesDir, { recursive: true, mode: 0o700 });
+        chmodSync(trustedRoot, 0o700);
+        chmodSync(workspacesDir, 0o700);
+        const wsDirStat = lstatSafe(workspacesDir);
+        if (!wsDirStat.exists || wsDirStat.isSymlink || !wsDirStat.isDirectory) {
+          return refused("storage_root_invalid", projectNamespace);
+        }
       } catch {
-        // best-effort read-only preservation
+        return refused("storage_root_invalid", projectNamespace);
       }
+
+      // M-1 step 8: empty workspace adoption.
+      if (copyNames.length === 0) {
+        mkdirSync(extDir, { mode: 0o700 });
+        chmodSync(extDir, 0o700);
+        writeMarkerIfMissing(legacyDir, markerPath, projectNamespace, nowMs);
+        return { status: "adopted_empty", reason: null, projectNamespace, files: [] };
+      }
+
+      // M-1 step 9: stage, verify sqlite + sha256, and atomic rename.
+      const stagingDir = join(workspacesDir, `.staging-${projectNamespace}-${randomUUID().slice(0, 12)}`);
+      const files: MigratedFileDigest[] = [];
+      try {
+        mkdirSync(stagingDir, { mode: 0o700 });
+        for (const name of copyNames) {
+          const srcPath = join(legacyDir, name);
+          const dstPath = join(stagingDir, name);
+          if (name === "notebook.sqlite") {
+            files.push({ name, sha256: copyAndVerifySqlite(srcPath, dstPath) });
+          } else {
+            const srcBytes = readFileSync(srcPath);
+            const srcHex = sha256Hex(srcBytes);
+            writeFileSync(dstPath, srcBytes, { mode: 0o600 });
+            chmodSync(dstPath, 0o600);
+            const dstHex = sha256Hex(readFileSync(dstPath));
+            if (dstHex !== srcHex) throw new Error("sha256_mismatch");
+            files.push({ name, sha256: `sha256:${dstHex}` });
+          }
+        }
+        chmodSync(stagingDir, 0o700);
+        renameSync(stagingDir, extDir);
+      } catch {
+        try {
+          rmSync(stagingDir, { recursive: true, force: true });
+        } catch {
+          // best-effort staging cleanup
+        }
+        return refused("verification_failed", projectNamespace);
+      }
+
+      // M-1 step 10: write marker and best-effort read-only chmod on old files (never wider than pre-open or current mode, strip write bits, S-4).
+      writeMarkerIfMissing(legacyDir, markerPath, projectNamespace, nowMs);
+      for (const [name, recordedMode] of preOpenModes.entries()) {
+        if (name === MIGRATION_MARKER_NAME || TRANSLATION_LOCK_FILE_SET.has(name)) continue;
+        try {
+          const legacyFile = join(legacyDir, name);
+          const st = lstatSafe(legacyFile);
+          if (!st.exists || st.isSymlink || !st.isFile) continue;
+          chmodSync(legacyFile, (recordedMode & st.mode) & 0o555);
+        } catch {
+          // best-effort read-only preservation
+        }
+      }
+      return { status: "migrated", reason: null, projectNamespace, files };
+    };
+
+    const legacyStat = lstatSafe(legacyDir);
+    if (legacyStat.exists) {
+      if (legacyStat.isSymlink || !legacyStat.isDirectory) return refused("unexpected_entry", projectNamespace);
+      const locked = withDisplayTranslationsLock(legacyDir, () => executeMigrationSteps(true));
+      if (!locked.ok) {
+        if (locked.reason === "busy") return refused("workspace_busy", projectNamespace);
+        if (locked.reason === "unsafe_path" || locked.reason === "storage_unavailable") {
+          return refused("unexpected_entry", projectNamespace);
+        }
+        return refused("internal_error", projectNamespace);
+      }
+      return locked.value;
     }
-    return { status: "migrated", reason: null, projectNamespace, files };
+    if (legacyStat.code !== "ENOENT") {
+      return refused("unexpected_entry", projectNamespace);
+    }
+    return executeMigrationSteps(false);
   } catch {
     return refused("internal_error", null);
   }

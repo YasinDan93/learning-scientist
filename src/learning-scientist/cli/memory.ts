@@ -20,6 +20,14 @@ import { isAbsolute, join } from "node:path";
 import { defaultForbiddenRoots } from "../host/codex/trusted-paths.ts";
 import { createTrustedHostCapabilities } from "../host/trusted-intake.ts";
 import {
+  MAX_TRANSLATION_SUMMARY_CHARS,
+  readRevisionTranslations,
+  saveDisplayTranslations,
+  validateTranslationText,
+  type DisplayTranslationEntry,
+  type RevisionTranslations,
+} from "../session/display-translations.ts";
+import {
   resolveLearningStorage,
   trustedStorageRoot,
   withLearningStorage,
@@ -59,6 +67,8 @@ export interface RememberCommandInput extends MemoryCommandBaseInput {
   readonly principal: string;
   readonly key: string;
   readonly summary: string;
+  readonly summaryZhCN?: string;
+  readonly summaryZhTW?: string;
   readonly conditions?: string;
   readonly tags?: string;
   readonly inWorkspace: boolean;
@@ -80,6 +90,8 @@ export interface ProposalsConfirmCommandInput extends MemoryCommandBaseInput {
   readonly principal: string;
   readonly id: string;
   readonly summary?: string;
+  readonly summaryZhCN?: string;
+  readonly summaryZhTW?: string;
   readonly conditions?: string;
   readonly apply: boolean;
 }
@@ -622,6 +634,31 @@ function inspectWorkspaceForWrite(input: {
 
 // ---- §3 remember ------------------------------------------------------------------------------
 
+function validateCliSummaryTranslations(
+  action: "remember" | "proposals.confirm",
+  summaryZhCN: string | undefined,
+  summaryZhTW: string | undefined,
+):
+  | { readonly ok: true; readonly translations: RevisionTranslations }
+  | { readonly ok: false; readonly output: CliCommandOutput } {
+  const out: Partial<Record<"zh-CN" | "zh-TW", DisplayTranslationEntry>> = {};
+  if (summaryZhCN !== undefined) {
+    const validated = validateTranslationText(summaryZhCN, MAX_TRANSLATION_SUMMARY_CHARS, true);
+    if (validated === null) {
+      return { ok: false, output: rejectResult(action, "summary_zh_cn_invalid") };
+    }
+    out["zh-CN"] = { summary: validated };
+  }
+  if (summaryZhTW !== undefined) {
+    const validated = validateTranslationText(summaryZhTW, MAX_TRANSLATION_SUMMARY_CHARS, true);
+    if (validated === null) {
+      return { ok: false, output: rejectResult(action, "summary_zh_tw_invalid") };
+    }
+    out["zh-TW"] = { summary: validated };
+  }
+  return { ok: true, translations: out };
+}
+
 export function runRememberCommand(input: RememberCommandInput): CliCommandOutput {
   const { lsHome, forbiddenRoots, nowMs } = resolveStorageContext(input);
 
@@ -646,6 +683,10 @@ export function runRememberCommand(input: RememberCommandInput): CliCommandOutpu
 
   const tags = validateTags(input.tags);
   if (tags === null) return rejectResult("remember", "tags_invalid");
+
+  const trCheck = validateCliSummaryTranslations("remember", input.summaryZhCN, input.summaryZhTW);
+  if (!trCheck.ok) return trCheck.output;
+  const cliTranslations = trCheck.translations;
 
   const storageConfig = { root: lsHome, forbiddenRoots };
   const ns = workspaceProjectNamespace(realWs);
@@ -801,6 +842,14 @@ export function runRememberCommand(input: RememberCommandInput): CliCommandOutpu
         return rejectResult("remember", "write_rejected", { kernelReason: res.reason });
       }
 
+      let translationWarning: string | undefined;
+      if (Object.keys(cliTranslations).length > 0 && res.revisionId !== null) {
+        const saved = saveDisplayTranslations(notebookDir, res.revisionId, cliTranslations);
+        if (!saved.ok) {
+          translationWarning = saved.warning;
+        }
+      }
+
       writeCliAuditRecord(trustedRoot, ns, {
         ts,
         action: "remember",
@@ -814,7 +863,12 @@ export function runRememberCommand(input: RememberCommandInput): CliCommandOutpu
       });
       return {
         exitCode: 0,
-        stdout: formatJsonStdout({ ...plan, applied: true, revisionId: res.revisionId }),
+        stdout: formatJsonStdout({
+          ...plan,
+          applied: true,
+          revisionId: res.revisionId,
+          ...(translationWarning !== undefined ? { translationWarning } : {}),
+        }),
         stderr: "",
       };
     } catch {
@@ -1028,6 +1082,14 @@ export function runProposalsConfirmCommand(input: ProposalsConfirmCommandInput):
       : DEFAULT_CONDITIONS;
   if (conditions === null) return rejectResult("proposals.confirm", "conditions_invalid");
 
+  const trCheck = validateCliSummaryTranslations(
+    "proposals.confirm",
+    input.summaryZhCN,
+    input.summaryZhTW,
+  );
+  if (!trCheck.ok) return trCheck.output;
+  const cliTranslations = trCheck.translations;
+
   const storageConfig = { root: lsHome, forbiddenRoots };
   const ns = workspaceProjectNamespace(realWs);
   const trustedRoot = trustedStorageRoot(storageConfig, realWs);
@@ -1130,6 +1192,64 @@ export function runProposalsConfirmCommand(input: ProposalsConfirmCommandInput):
         });
         return rejectResult("proposals.confirm", "write_rejected", { kernelReason: res.reason });
       }
+      let translationWarning: string | undefined;
+      if (res.revisionId !== null) {
+        const resolvedStorage = resolveLearningStorage(realWs, storageConfig);
+        const notebookDir =
+          resolvedStorage.mode === "external" || resolvedStorage.mode === "legacy"
+            ? resolvedStorage.dir
+            : null;
+        const hasExplicit = Object.keys(cliTranslations).length > 0;
+        if (overrideSummary === undefined) {
+          if (notebookDir === null) {
+            if (hasExplicit) {
+              translationWarning = "display_translations_storage_unavailable";
+            }
+          } else {
+            const carried = readRevisionTranslations(notebookDir, proposal.revisionId);
+            if (!carried.ok) {
+              translationWarning = carried.warning;
+            } else {
+              const merged: Partial<Record<"zh-CN" | "zh-TW", DisplayTranslationEntry>> = {};
+              for (const lang of ["zh-CN", "zh-TW"] as const) {
+                const prev = carried.translations[lang];
+                const explicit = cliTranslations[lang];
+                const nextSummary = explicit?.summary ?? prev?.summary;
+                const nextConditions =
+                  input.conditions !== undefined ? undefined : prev?.conditions;
+                const nextDetail = prev?.detail;
+                if (
+                  nextSummary !== undefined ||
+                  nextConditions !== undefined ||
+                  nextDetail !== undefined
+                ) {
+                  merged[lang] = {
+                    ...(nextSummary !== undefined ? { summary: nextSummary } : {}),
+                    ...(nextConditions !== undefined ? { conditions: nextConditions } : {}),
+                    ...(nextDetail !== undefined ? { detail: nextDetail } : {}),
+                  };
+                }
+              }
+              if (Object.keys(merged).length > 0) {
+                const saved = saveDisplayTranslations(notebookDir, res.revisionId, merged);
+                if (!saved.ok) {
+                  translationWarning = saved.warning;
+                }
+              }
+            }
+          }
+        } else if (hasExplicit) {
+          if (notebookDir === null) {
+            translationWarning = "display_translations_storage_unavailable";
+          } else {
+            const saved = saveDisplayTranslations(notebookDir, res.revisionId, cliTranslations);
+            if (!saved.ok) {
+              translationWarning = saved.warning;
+            }
+          }
+        }
+      }
+
       writeCliAuditRecord(trustedRoot, ns, {
         ts,
         action: "proposals.confirm",
@@ -1143,7 +1263,12 @@ export function runProposalsConfirmCommand(input: ProposalsConfirmCommandInput):
       });
       return {
         exitCode: 0,
-        stdout: formatJsonStdout({ ...plan, applied: true, revisionId: res.revisionId }),
+        stdout: formatJsonStdout({
+          ...plan,
+          applied: true,
+          revisionId: res.revisionId,
+          ...(translationWarning !== undefined ? { translationWarning } : {}),
+        }),
         stderr: "",
       };
     } catch {

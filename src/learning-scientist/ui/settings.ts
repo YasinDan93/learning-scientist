@@ -6,10 +6,13 @@ import { join } from "node:path";
 import { atomicWriteFile } from "../cli/fs-write.ts";
 import { AGENT_ENV_MARKERS } from "../cli/memory.ts";
 import {
+  isValidNoteLanguages,
   isValidProjectSettingsKey,
   isValidRecallBudgetBytes,
   MAX_UI_SETTINGS_BYTES,
+  parseStoredNoteLanguages,
   parseStoredRecallSettings,
+  type NoteLanguage,
   type ProjectRecallOverride,
   type ProjectRecallOverridePatch,
 } from "../session/recall-settings.ts";
@@ -17,7 +20,7 @@ import {
 export type UiLanguage = "system" | "zh-CN" | "zh-TW" | "en";
 export type UiTheme = "system" | "light" | "dark";
 export type UiHomePage = "records" | "notes";
-export type { ProjectRecallOverride, ProjectRecallOverridePatch };
+export type { NoteLanguage, ProjectRecallOverride, ProjectRecallOverridePatch };
 
 export interface UiSettings {
   readonly language: UiLanguage;
@@ -27,6 +30,7 @@ export interface UiSettings {
   readonly lastProject: string | null;
   readonly recallBudgetBytes: number | null;
   readonly tagTable: boolean;
+  readonly noteLanguages: readonly NoteLanguage[];
   readonly projects: Readonly<Record<string, ProjectRecallOverride>>;
 }
 
@@ -38,6 +42,7 @@ export interface UiSettingsPatch {
   readonly lastProject?: string | null;
   readonly recallBudgetBytes?: number | null;
   readonly tagTable?: boolean;
+  readonly noteLanguages?: readonly NoteLanguage[];
   readonly projects?: Readonly<Record<string, ProjectRecallOverridePatch>>;
 }
 
@@ -49,6 +54,7 @@ export const DEFAULT_UI_SETTINGS: UiSettings = Object.freeze({
   lastProject: null,
   recallBudgetBytes: null,
   tagTable: true,
+  noteLanguages: Object.freeze([]),
   projects: Object.freeze({}),
 });
 
@@ -63,6 +69,7 @@ const ALLOWED_SETTINGS_KEYS = new Set<string>([
   "lastProject",
   "recallBudgetBytes",
   "tagTable",
+  "noteLanguages",
   "projects",
 ]);
 const ALLOWED_PROJECT_OVERRIDE_KEYS = new Set<string>(["recallBudgetBytes", "tagTable"]);
@@ -90,6 +97,7 @@ function cloneDefaultUiSettings(): UiSettings {
     lastProject: DEFAULT_UI_SETTINGS.lastProject,
     recallBudgetBytes: DEFAULT_UI_SETTINGS.recallBudgetBytes,
     tagTable: DEFAULT_UI_SETTINGS.tagTable,
+    noteLanguages: [],
     projects: {},
   };
 }
@@ -155,6 +163,7 @@ export function readUiSettings(lsHome: string): UiSettings {
       ? raw.lastProject
       : DEFAULT_UI_SETTINGS.lastProject;
     const recall = parseStoredRecallSettings(raw);
+    const noteLanguages = parseStoredNoteLanguages(raw);
     return {
       language,
       theme,
@@ -163,6 +172,7 @@ export function readUiSettings(lsHome: string): UiSettings {
       lastProject,
       recallBudgetBytes: recall.recallBudgetBytes,
       tagTable: recall.tagTable,
+      noteLanguages,
       projects: recall.projects,
     };
   } catch {
@@ -193,6 +203,7 @@ export function validateUiSettingsPatch(raw: unknown): ValidateUiSettingsPatchRe
   let lastProject: string | null | undefined;
   let recallBudgetBytes: number | null | undefined;
   let tagTable: boolean | undefined;
+  let noteLanguages: readonly NoteLanguage[] | undefined;
   let projects: Record<string, ProjectRecallOverridePatch> | undefined;
 
   if (Object.prototype.hasOwnProperty.call(raw, "language")) {
@@ -236,6 +247,12 @@ export function validateUiSettingsPatch(raw: unknown): ValidateUiSettingsPatchRe
       return { ok: false, error: "invalid_tagTable" };
     }
     tagTable = raw.tagTable;
+  }
+  if (Object.prototype.hasOwnProperty.call(raw, "noteLanguages")) {
+    if (!isValidNoteLanguages(raw.noteLanguages)) {
+      return { ok: false, error: "invalid_noteLanguages" };
+    }
+    noteLanguages = [...raw.noteLanguages];
   }
   if (Object.prototype.hasOwnProperty.call(raw, "projects")) {
     if (!isPlainObject(raw.projects)) {
@@ -294,6 +311,7 @@ export function validateUiSettingsPatch(raw: unknown): ValidateUiSettingsPatchRe
       ...(lastProject !== undefined ? { lastProject } : {}),
       ...(recallBudgetBytes !== undefined ? { recallBudgetBytes } : {}),
       ...(tagTable !== undefined ? { tagTable } : {}),
+      ...(noteLanguages !== undefined ? { noteLanguages } : {}),
       ...(projects !== undefined ? { projects } : {}),
     },
   };
@@ -349,6 +367,12 @@ export function writeUiSettings(lsHome: string, patch: UiSettingsPatch): UiSetti
         ? patch.recallBudgetBytes
         : current.recallBudgetBytes,
     tagTable: patch.tagTable !== undefined ? patch.tagTable : current.tagTable,
+    noteLanguages:
+      patch.noteLanguages !== undefined
+        ? isValidNoteLanguages(patch.noteLanguages)
+          ? [...patch.noteLanguages]
+          : []
+        : [...current.noteLanguages],
     projects: nextProjects,
   };
 

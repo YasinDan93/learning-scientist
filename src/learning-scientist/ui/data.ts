@@ -783,9 +783,36 @@ function loadDisplayTranslations(
     if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_TRANSLATION_FILE_BYTES) {
       return map;
     }
-    const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+    const rawBytes = readFileSync(filePath);
+    if (rawBytes.byteLength > MAX_TRANSLATION_FILE_BYTES) {
+      return map;
+    }
+    const rawText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(rawBytes);
+    const parsed: unknown = JSON.parse(rawText);
     if (!isPlainObject(parsed) || parsed.schema !== 1 || !isPlainObject(parsed.translations)) {
       return map;
+    }
+    const allLangs = Object.keys(parsed.translations);
+    for (let li = 0; li < allLangs.length; li += 1) {
+      const tableVal = parsed.translations[allLangs[li]!];
+      if (!isPlainObject(tableVal)) {
+        return new Map<string, UiNoteTranslation>();
+      }
+      const entryIds = Object.keys(tableVal);
+      for (let ei = 0; ei < entryIds.length; ei += 1) {
+        const entryVal = tableVal[entryIds[ei]!];
+        if (!isPlainObject(entryVal)) {
+          return new Map<string, UiNoteTranslation>();
+        }
+        for (const field of ["summary", "conditions", "detail"] as const) {
+          if (
+            Object.prototype.hasOwnProperty.call(entryVal, field) &&
+            typeof entryVal[field] !== "string"
+          ) {
+            return new Map<string, UiNoteTranslation>();
+          }
+        }
+      }
     }
     const langTable = parsed.translations[lang];
     if (!isPlainObject(langTable)) {

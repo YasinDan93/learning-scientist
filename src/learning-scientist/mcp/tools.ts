@@ -20,6 +20,14 @@ import {
   prepareConsolidationForWorkspace,
   submitConsolidationForWorkspace,
 } from "../session/consolidation.ts";
+import {
+  MAX_TRANSLATION_CONDITIONS_CHARS,
+  MAX_TRANSLATION_SUMMARY_CHARS,
+  saveDisplayTranslations,
+  validateTranslationText,
+  type DisplayTranslationEntry,
+  type RevisionTranslations,
+} from "../session/display-translations.ts";
 import { inspectDecision, inspectExperience, readCheckpoint } from "../session/phase1c-ledger.ts";
 import { proposeEntry } from "../session/proposals.ts";
 import {
@@ -28,8 +36,13 @@ import {
   runRecallPipeline,
   type RecallQueryItem,
 } from "../session/recall-pipeline.ts";
+import type { NoteLanguage } from "../session/recall-settings.ts";
 import { listWorkspaceTagCatalogue } from "../session/reopen-and-host-turn.ts";
-import { defaultLearningStorageRoot, withLearningStorage } from "../session/storage-locator.ts";
+import {
+  defaultLearningStorageRoot,
+  resolveLearningStorage,
+  withLearningStorage,
+} from "../session/storage-locator.ts";
 import type { LearningMcpConfig, LearningMcpWorkspaceBinding } from "./config.ts";
 
 export { NO_AUTHORIZED_NOTEBOOK_HINT };
@@ -86,6 +99,7 @@ interface ProposeArgs {
   readonly tags?: readonly string[];
   readonly workedError?: WorkedErrorPayload;
   readonly principle?: PrincipleFourSlotPayload;
+  readonly translations?: RevisionTranslations;
 }
 
 export type ValidatedToolCall =
@@ -234,12 +248,42 @@ export const MCP_TOOLS = [
   },
 ] as const;
 
-export function listMcpTools(binding: LearningMcpWorkspaceBinding | null): readonly unknown[] {
+export function listMcpTools(
+  binding: LearningMcpWorkspaceBinding | null,
+  noteLanguages: readonly NoteLanguage[] = [],
+): readonly unknown[] {
+  const baseTools: readonly unknown[] =
+    noteLanguages.length === 0
+      ? MCP_TOOLS
+      : MCP_TOOLS.map((tool) => {
+          if (tool.name !== "ls_propose") {
+            return tool;
+          }
+          const langProps: Record<string, unknown> = {};
+          for (let i = 0; i < noteLanguages.length; i += 1) {
+            const lang = noteLanguages[i]!;
+            langProps[lang] = objS({
+              summary: strS(MAX_TRANSLATION_SUMMARY_CHARS),
+              conditions: strS(MAX_TRANSLATION_CONDITIONS_CHARS),
+            });
+          }
+          return {
+            ...tool,
+            description: `${tool.description} Write summary in English and provide translations for ${noteLanguages.join(", ")}.`,
+            inputSchema: {
+              ...tool.inputSchema,
+              properties: {
+                ...tool.inputSchema.properties,
+                translations: objS(langProps),
+              },
+            },
+          };
+        });
   if (!binding || !binding.checks || binding.checks.length === 0) {
-    return MCP_TOOLS;
+    return baseTools;
   }
   return [
-    ...MCP_TOOLS,
+    ...baseTools,
     {
       name: "ls_run_check" as const,
       description: "Run an owner-configured container check and record a witnessed execution receipt.",
@@ -268,6 +312,10 @@ const RUN_CHECK_KEYS = new Set(["checkId"]);
 const PROPOSE_KEYS = new Set([
   "claimKey", "summary", "entryKind", "conditions", "detail", "tags", "workedError", "principle",
 ]);
+const PROPOSE_KEYS_WITH_TRANSLATIONS = new Set([
+  "claimKey", "summary", "entryKind", "conditions", "detail", "tags", "workedError", "principle", "translations",
+]);
+const TRANSLATION_ENTRY_KEYS = new Set(["summary", "conditions"]);
 const WE_KEYS = new Set(["wrongJudgment", "rootCause", "checkCriterion", "counterexample"]);
 const PR_KEYS = new Set(["clue", "abstraction", "carryConditions", "failureBoundary"]);
 
@@ -339,7 +387,11 @@ function unknownKeyOf(obj: Record<string, unknown>, allowed: ReadonlySet<string>
   return null;
 }
 
-export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolCallResult {
+export function validateToolCall(
+  name: unknown,
+  rawArgs: unknown,
+  noteLanguages: readonly NoteLanguage[] = [],
+): ValidateToolCallResult {
   if (typeof name !== "string") return invalid("tool name must be a string");
   if (rawArgs !== undefined && !isObj(rawArgs)) return invalid("arguments must be an object");
   const args: Record<string, unknown> = rawArgs === undefined ? {} : rawArgs;
@@ -607,7 +659,9 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
   if (name !== "ls_propose") return invalid(`unknown tool ${name}`);
   const textErr = checkProposalTextFields(args);
   if (textErr !== null) return invalid(textErr);
-  const bad = unknownKeyOf(args, PROPOSE_KEYS);
+  const allowedProposeKeys =
+    noteLanguages.length > 0 ? PROPOSE_KEYS_WITH_TRANSLATIONS : PROPOSE_KEYS;
+  const bad = unknownKeyOf(args, allowedProposeKeys);
   if (bad !== null) return invalid(`unknown argument ${bad}`);
   if (!validStr(args.claimKey, 256)) return invalid("claimKey must be 1..256 chars");
   if (!validStr(args.summary, 2048)) return invalid("summary must be 1..2048 chars");
@@ -621,6 +675,7 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
     tags?: string[];
     workedError?: WorkedErrorPayload;
     principle?: PrincipleFourSlotPayload;
+    translations?: RevisionTranslations;
   } = { claimKey: args.claimKey, summary: args.summary };
 
   if (hasOwn(args, "entryKind")) {
@@ -667,6 +722,63 @@ export function validateToolCall(name: unknown, rawArgs: unknown): ValidateToolC
       return invalid("principle required slots must be 1..2048 chars");
     }
     out.principle = { clue: pr.clue, abstraction: pr.abstraction, carryConditions: pr.carryConditions, failureBoundary: pr.failureBoundary };
+  }
+  if (hasOwn(args, "translations")) {
+    const rawTranslations = args.translations;
+    if (!isObj(rawTranslations)) {
+      return invalid("translations must be an object");
+    }
+    const allowedLangs = new Set<string>(noteLanguages);
+    const parsedTranslations: Partial<Record<NoteLanguage, DisplayTranslationEntry>> = {};
+    const langs = Object.keys(rawTranslations);
+    for (let i = 0; i < langs.length; i += 1) {
+      const lang = langs[i]!;
+      if (!allowedLangs.has(lang)) {
+        return invalid(`translations language ${lang} is not enabled`);
+      }
+      const rawEntry = rawTranslations[lang];
+      if (!isObj(rawEntry)) {
+        return invalid(`translations.${lang} must be an object`);
+      }
+      const badField = unknownKeyOf(rawEntry, TRANSLATION_ENTRY_KEYS);
+      if (badField !== null) {
+        return invalid(`unknown field translations.${lang}.${badField}`);
+      }
+      let summaryText: string | undefined;
+      let conditionsText: string | undefined;
+      if (hasOwn(rawEntry, "summary")) {
+        const validated = validateTranslationText(
+          rawEntry.summary,
+          MAX_TRANSLATION_SUMMARY_CHARS,
+          false,
+        );
+        if (validated === null) {
+          return invalid(`translations.${lang}.summary is invalid`);
+        }
+        summaryText = validated;
+      }
+      if (hasOwn(rawEntry, "conditions")) {
+        const validated = validateTranslationText(
+          rawEntry.conditions,
+          MAX_TRANSLATION_CONDITIONS_CHARS,
+          false,
+        );
+        if (validated === null) {
+          return invalid(`translations.${lang}.conditions is invalid`);
+        }
+        conditionsText = validated;
+      }
+      if (summaryText === undefined && conditionsText === undefined) {
+        return invalid(`translations.${lang} must include summary or conditions`);
+      }
+      parsedTranslations[lang as NoteLanguage] = {
+        ...(summaryText !== undefined ? { summary: summaryText } : {}),
+        ...(conditionsText !== undefined ? { conditions: conditionsText } : {}),
+      };
+    }
+    if (Object.keys(parsedTranslations).length > 0) {
+      out.translations = parsedTranslations;
+    }
   }
   return { ok: true, call: { name: "ls_propose", args: out } };
 }
@@ -883,7 +995,27 @@ export function executeValidatedToolCall(call: ValidatedToolCall, ctx: McpToolEx
           hints = similarTagHints(call.args.tags, listed.tagCatalogue);
         }
       }
-      const p = proposeEntry({ workspace: ctx.binding.path, eventId: `mcp-prop-${randomBytes(12).toString("hex")}`, ...call.args });
+      const { translations, ...proposeInput } = call.args;
+      const p = proposeEntry({
+        workspace: ctx.binding.path,
+        eventId: `mcp-prop-${randomBytes(12).toString("hex")}`,
+        ...proposeInput,
+      });
+      let translationWarning: string | undefined;
+      if (p.accepted && p.revisionId !== null && translations !== undefined) {
+        const resolved = resolveLearningStorage(ctx.binding.path, {
+          root,
+          forbiddenRoots: ctx.forbiddenRoots,
+        });
+        if (resolved.mode === "external" || resolved.mode === "legacy") {
+          const saved = saveDisplayTranslations(resolved.dir, p.revisionId, translations);
+          if (!saved.ok) {
+            translationWarning = saved.warning;
+          }
+        } else {
+          translationWarning = "display_translations_storage_unavailable";
+        }
+      }
       return jsonToolResult({
         status: p.accepted ? "proposed" : "rejected",
         accepted: p.accepted,
@@ -893,6 +1025,7 @@ export function executeValidatedToolCall(call: ValidatedToolCall, ctx: McpToolEx
         proofTier: p.proofTier,
         reason: p.reason,
         ...(p.accepted && hints.length > 0 ? { similarTags: hints } : {}),
+        ...(translationWarning !== undefined ? { translationWarning } : {}),
       });
     });
   } catch {

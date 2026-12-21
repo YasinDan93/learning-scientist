@@ -55,7 +55,7 @@ import {
 } from "./trim.ts";
 import { runUiCliForeground } from "../ui/server.ts";
 
-export const LEARNING_SCIENTIST_VERSION = "0.7.0";
+export const LEARNING_SCIENTIST_VERSION = "0.7.1";
 
 export interface LearningScientistCliInput {
   readonly argv: readonly string[];
@@ -85,10 +85,10 @@ const USAGE_TEXT = [
   "  uninstall --host <H> --workspace <W> [--apply]",
   "  doctor [--host <H> --workspace <W>]",
   "  trim [--audit-max-bytes <N>] [--agy-state-max-age-days <D>] [--apply]",
-  "  remember --workspace <W> --principal <P> --key <K> --summary <S> [--conditions <C>] [--tags <T>] [--in-workspace] [--apply]",
+  "  remember --workspace <W> --principal <P> --key <K> --summary <S> [--summary-zh-CN <S>] [--summary-zh-TW <S>] [--conditions <C>] [--tags <T>] [--in-workspace] [--apply]",
   "  revoke --workspace <W> --principal <P> [--apply]",
   "  proposals list --workspace <W>",
-  "  proposals confirm --workspace <W> --principal <P> --id <ID> [--summary <S>] [--conditions <C>] [--apply]",
+  "  proposals confirm --workspace <W> --principal <P> --id <ID> [--summary <S>] [--summary-zh-CN <S>] [--summary-zh-TW <S>] [--conditions <C>] [--apply]",
   "  proposals reject --workspace <W> --principal <P> --id <ID> --reason <R> [--apply]",
   "  review --workspace <W> [--principal <P>] [--text]",
   "  review confirm --workspace <W> --principal <P> --id <ID> [--apply]",
@@ -399,7 +399,16 @@ export function runLearningScientistCli(
   if (cmd === "remember") {
     const parsed = parseFlags(
       rest,
-      new Set(["--workspace", "--principal", "--key", "--summary", "--conditions", "--tags"]),
+      new Set([
+        "--workspace",
+        "--principal",
+        "--key",
+        "--summary",
+        "--summary-zh-CN",
+        "--summary-zh-TW",
+        "--conditions",
+        "--tags",
+      ]),
       new Set(["--in-workspace", "--apply"]),
     );
     if (parsed === null) {
@@ -422,6 +431,12 @@ export function runLearningScientistCli(
       principal,
       key,
       summary,
+      ...(parsed.values.has("--summary-zh-CN")
+        ? { summaryZhCN: parsed.values.get("--summary-zh-CN") }
+        : {}),
+      ...(parsed.values.has("--summary-zh-TW")
+        ? { summaryZhTW: parsed.values.get("--summary-zh-TW") }
+        : {}),
       ...(parsed.values.has("--conditions") ? { conditions: parsed.values.get("--conditions") } : {}),
       ...(parsed.values.has("--tags") ? { tags: parsed.values.get("--tags") } : {}),
       inWorkspace: parsed.bools.has("--in-workspace"),
@@ -483,7 +498,15 @@ export function runLearningScientistCli(
     if (sub === "confirm") {
       const parsed = parseFlags(
         subRest,
-        new Set(["--workspace", "--principal", "--id", "--summary", "--conditions"]),
+        new Set([
+          "--workspace",
+          "--principal",
+          "--id",
+          "--summary",
+          "--summary-zh-CN",
+          "--summary-zh-TW",
+          "--conditions",
+        ]),
         new Set(["--apply"]),
       );
       if (parsed === null) {
@@ -500,6 +523,12 @@ export function runLearningScientistCli(
         principal,
         id,
         ...(parsed.values.has("--summary") ? { summary: parsed.values.get("--summary") } : {}),
+        ...(parsed.values.has("--summary-zh-CN")
+          ? { summaryZhCN: parsed.values.get("--summary-zh-CN") }
+          : {}),
+        ...(parsed.values.has("--summary-zh-TW")
+          ? { summaryZhTW: parsed.values.get("--summary-zh-TW") }
+          : {}),
         ...(parsed.values.has("--conditions") ? { conditions: parsed.values.get("--conditions") } : {}),
         apply: parsed.bools.has("--apply"),
         env: input.env,

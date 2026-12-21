@@ -1,10 +1,20 @@
 # Changelog
 
+## 0.7.1 - 2026-12-22
+
+### Added
+
+- Optional note translations: `noteLanguages` setting (default off), `translations` on `ls_propose` when enabled, `--summary-zh-CN` / `--summary-zh-TW` on `remember` and `proposals confirm`. Stored in `display-translations.json`; recall never reads it.
+
+### Fixed
+
+- Changelog wording for the OpenCode hook command.
+
 ## 0.7.0 - 2026-12-22
 
 ### Added
 
-- **OpenCode hooks** (`install | uninstall | doctor | hook` accept `--host opencode`): a zero-dependency workspace plugin injects matching notes once per prompt and records `bash` exit codes as receipts, using the same recall, authorization and budget rules as the Claude Code hook. No host version ceiling.
+- **OpenCode hooks** (`install`, `uninstall` and `doctor` accept `--host opencode`; the hook command is `hook opencode`): a zero-dependency workspace plugin injects matching notes once per prompt and records `bash` exit codes as receipts, using the same recall, authorization and budget rules as the Claude Code hook. No host version ceiling.
 - `install --host mcp` prints a Grok Build `config.toml` snippet (`clientConfigs.grok`).
 
 ### Fixed

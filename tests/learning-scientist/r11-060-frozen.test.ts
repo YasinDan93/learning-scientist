@@ -100,8 +100,8 @@ describe("0.6.0 local page", () => {
   }, 180_000);
 
   test("1. version", () => {
-    expect(LEARNING_SCIENTIST_VERSION).toBe("0.7.0");
-    expect(SERVER_VERSION).toBe("0.7.0");
+    expect(LEARNING_SCIENTIST_VERSION).toBe("0.7.1");
+    expect(SERVER_VERSION).toBe("0.7.1");
   });
 
   test("2. only this machine with the token; one write method", async () => {

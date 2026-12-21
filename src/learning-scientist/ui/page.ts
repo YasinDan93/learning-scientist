@@ -21,6 +21,8 @@ header{border-bottom:1px solid var(--line);background:var(--bg);position:sticky;
 .header-inner{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 20px;max-width:1800px;margin:0 auto}
 .brand{font-weight:700;font-size:15px;border:0;background:none;color:var(--ink);cursor:pointer;padding:2px 4px 2px 0;font-family:inherit}
 select,button,input,textarea{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:4px 9px}
+input[type=checkbox]{padding:0;width:auto;vertical-align:middle}
+.check-opt{display:inline-flex;align-items:center;gap:6px;font-weight:400!important;cursor:pointer}
 textarea{resize:vertical;min-height:64px;width:100%}
 button{cursor:pointer}
 button:hover{border-color:var(--acc)}
@@ -254,6 +256,8 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     sHome: ["打开时的首页", "開啟時的首頁", "Start page"],
     sLast: ["启动时直接打开上次项目", "啟動時直接開啟上次專案", "Reopen last project on start"],
     sLastProject: ["上次记录的项目", "上次紀錄的專案", "Saved last project"],
+    sNoteLanguages: ["笔记译文语言", "筆記譯文語言", "Note translation languages"],
+    sNoteLanguagesHint: ["默认只记英文。勾选后，代理在提议新笔记时会附带所选语言的译文供网页查看（召回不读译文；新启动的 MCP 进程生效）。", "預設只記英文。勾選後，代理在提議新筆記時會附帶所選語言的譯文供網頁檢視（召回不讀譯文；新啟動的 MCP 程序生效）。", "Notes are recorded in English by default. When checked, agents provide translations in these languages for web display (recall never reads translations; applies to newly started MCP processes)."],
     recallSettingsTitle: ["召回设置", "召回設定", "Recall settings"],
     budgetTightenNote: ["上限只能调小：实际召回预算取各工具原本上限与此处设置值的较小者（整数 2000–16000 字节；留空表示跟随默认上限）。", "上限只能調小：實際召回預算取各工具原本上限與此處設定值的較小者（整數 2000–16000 位元組；留空表示跟隨預設上限）。", "Cap can only tighten: the effective recall budget is the smaller of each tool's existing limit and this value (integer 2000–16000 bytes; leave empty for default)."],
     sRecallBudget: ["召回预算上限（字节）", "召回預算上限（位元組）", "Recall budget cap (bytes)"],
@@ -336,6 +340,10 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
   };
 
   const LANG_CODES = ["zh-CN", "zh-TW", "en"];
+  const NOTE_LANG_OPTIONS = [
+    ["zh-CN", "简体中文 (zh-CN)"],
+    ["zh-TW", "繁體中文 (zh-TW)"],
+  ];
   const VALID_TABS = new Set(["records", "notes", "pending", "health"]);
   const $ = (id) => document.getElementById(id);
   const TOKEN = new URLSearchParams(location.search).get("t") || "";
@@ -343,8 +351,9 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
   let projects = [];
   let projectsLoaded = false;
   let currentDirProject = null;
-  let settings = { language: "system", theme: "system", homePage: "records", openLastProject: false, lastProject: null, recallBudgetBytes: null, tagTable: true, projects: {} };
+  let settings = { language: "system", theme: "system", homePage: "records", openLastProject: false, lastProject: null, recallBudgetBytes: null, tagTable: true, noteLanguages: [], projects: {} };
   let draftSettings = null;
+  let draftBaseNoteLanguages = [];
   let draftDirty = false;
   let draftBudgetRaw = "";
   let draftProjBudgetRaw = {};
@@ -866,6 +875,11 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
         projs[k] = { ...rawP[k] };
       }
     }
+    const rawNoteLangs = Array.isArray(src.noteLanguages) ? src.noteLanguages : [];
+    const noteLanguages = [];
+    for (const [code] of NOTE_LANG_OPTIONS) {
+      if (rawNoteLangs.includes(code)) noteLanguages.push(code);
+    }
     return {
       language: src.language || "system",
       theme: src.theme || "system",
@@ -874,12 +888,14 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       lastProject: src.lastProject ?? null,
       recallBudgetBytes: typeof src.recallBudgetBytes === "number" ? src.recallBudgetBytes : null,
       tagTable: typeof src.tagTable === "boolean" ? src.tagTable : true,
+      noteLanguages,
       projects: projs,
     };
   }
 
   function initDraftSettings() {
     draftSettings = cloneSettings(settings);
+    draftBaseNoteLanguages = [...draftSettings.noteLanguages];
     draftDirty = false;
     draftBudgetRaw = draftSettings.recallBudgetBytes === null ? "" : String(draftSettings.recallBudgetBytes);
     draftProjBudgetRaw = {};
@@ -916,6 +932,14 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       if (draftSettings[k] !== settings[k]) {
         diffs.push({ kind: "global", key: k, oldV: settings[k], newV: draftSettings[k] });
       }
+    }
+    if (!sameStringArray(draftSettings.noteLanguages || [], draftBaseNoteLanguages || [])) {
+      diffs.push({
+        kind: "global",
+        key: "noteLanguages",
+        oldV: [...(draftBaseNoteLanguages || [])],
+        newV: [...(draftSettings.noteLanguages || [])],
+      });
     }
 
     const allProjIds = [...new Set([
@@ -3101,6 +3125,10 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     if (key === "openLastProject") return t(val ? "on" : "off");
     if (key === "recallBudgetBytes") return formatBudgetValue(val, false);
     if (key === "tagTable") return formatTagTableValue(val, false);
+    if (key === "noteLanguages") {
+      if (!Array.isArray(val) || val.length === 0) return t("noneVal");
+      return val.map((code) => (code === "zh-CN" ? "简体中文" : code === "zh-TW" ? "繁體中文" : code)).join(", ");
+    }
     return val === null ? t("noneVal") : String(val);
   }
 
@@ -3189,6 +3217,34 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     const lastName = settings.lastProject ? formatProjectName(settings.lastProject) : t("noneVal");
     ro.append(el("small", "", lastName));
     formCard.append(ro);
+
+    const noteLangField = el("div", "field");
+    noteLangField.append(el("label", "", t("sNoteLanguages")));
+    const noteLangRow = el("div", "row");
+    for (const [code, labelText] of NOTE_LANG_OPTIONS) {
+      const optLabel = el("label", "check-opt");
+      const cb = el("input");
+      cb.type = "checkbox";
+      cb.id = "set-note-lang-" + code;
+      cb.checked = (draftSettings.noteLanguages || []).includes(code);
+      cb.onchange = () => {
+        draftDirty = true;
+        const next = [];
+        for (const [optCode] of NOTE_LANG_OPTIONS) {
+          const curChecked = optCode === code ? cb.checked : (draftSettings.noteLanguages || []).includes(optCode);
+          if (curChecked) next.push(optCode);
+        }
+        draftSettings.noteLanguages = next;
+        settingsFeedback = "";
+        settingsRefreshBlocked = false;
+        updateSettingsRefreshNotice();
+        renderSettingsDiffPanel(detailEl);
+      };
+      optLabel.append(cb, el("span", "", labelText));
+      noteLangRow.append(optLabel);
+    }
+    noteLangField.append(noteLangRow, el("small", "dim", t("sNoteLanguagesHint")));
+    formCard.append(noteLangField);
 
     // Recall settings section
     formCard.append(el("div", "sec-title", t("recallSettingsTitle")));
@@ -3358,6 +3414,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
         theme: t("theme"),
         homePage: t("sHome"),
         openLastProject: t("sLast"),
+        noteLanguages: t("sNoteLanguages"),
         recallBudgetBytes: t("sRecallBudget"),
         tagTable: t("sTagTable"),
       };
@@ -3397,8 +3454,24 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       const lastProjSeqAtSend = patch.lastProject !== undefined ? ++lastProjectPutSeq : lastProjectPutSeq;
       const draftSnapshot = cloneSettings(draftSettings);
       if (patch.lastProject !== undefined) draftSnapshot.lastProject = patch.lastProject;
+      const baseNoteLangs = [...draftBaseNoteLanguages];
+      const draftNoteLangs = [...(draftSettings.noteLanguages || [])];
+      const hasNoteLangChange = patch.noteLanguages !== undefined;
 
       try {
+        if (hasNoteLangChange) {
+          const latestRaw = await apiGet("/api/settings");
+          if (saveSeq !== settingsSaveSeq) return;
+          const latestNoteLangs = cloneSettings(latestRaw || settings).noteLanguages;
+          const mergedNoteLangs = [];
+          for (const [optCode] of NOTE_LANG_OPTIONS) {
+            const wasChecked = baseNoteLangs.includes(optCode);
+            const nowChecked = draftNoteLangs.includes(optCode);
+            const finalChecked = nowChecked !== wasChecked ? nowChecked : latestNoteLangs.includes(optCode);
+            if (finalChecked) mergedNoteLangs.push(optCode);
+          }
+          patch.noteLanguages = mergedNoteLangs;
+        }
         const res = await apiPutSettings(patch);
         if (saveSeq !== settingsSaveSeq) return;
         const prevResolvedLang = resolvedLangCode();

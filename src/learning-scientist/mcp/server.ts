@@ -1,8 +1,13 @@
 // r11 M-b standard stdio MCP JSON-RPC 2.0 protocol server (Spec §2 P-2..P-4).
 // Purely erasable TypeScript (Node & Bun compatible). Zero regex literals. Zero external dependencies.
 
+import { isAbsolute } from "node:path";
 import type { ContainerProcessExecutor } from "../sandbox/container-runner.ts";
-import { defaultForbiddenStorageRoots } from "../session/storage-locator.ts";
+import { readNoteLanguages } from "../session/recall-settings.ts";
+import {
+  defaultForbiddenStorageRoots,
+  defaultLearningStorageRoot,
+} from "../session/storage-locator.ts";
 import {
   bindWorkspace,
   loadLearningMcpConfig,
@@ -17,7 +22,7 @@ import {
 } from "./tools.ts";
 
 export const SERVER_NAME = "learning-scientist-mcp";
-export const SERVER_VERSION = "0.7.0";
+export const SERVER_VERSION = "0.7.1";
 export const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 export const SUPPORTED_PROTOCOL_VERSIONS = [
   "2025-11-25",
@@ -74,6 +79,22 @@ function negotiateProtocolVersion(params: unknown): string {
   return DEFAULT_PROTOCOL_VERSION;
 }
 
+function resolveEnvUserHome(
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  if (process.platform === "win32") {
+    const winProfile = env.USERPROFILE;
+    if (typeof winProfile === "string" && winProfile.length > 0 && isAbsolute(winProfile)) {
+      return winProfile;
+    }
+  }
+  const envHome = env.HOME;
+  if (typeof envHome === "string" && envHome.length > 0 && isAbsolute(envHome)) {
+    return envHome;
+  }
+  return undefined;
+}
+
 export function createLearningMcpServer(options: LearningMcpServerOptions): LearningMcpServer {
   const effectiveEnv = options.env !== undefined ? options.env : process.env;
   const effectiveForbiddenRoots =
@@ -98,6 +119,11 @@ export function createLearningMcpServer(options: LearningMcpServerOptions): Lear
       state = "workspace_not_bound";
     }
   }
+  const effectiveLsHome =
+    loadedConfig !== null && loadedConfig.storageRoot !== undefined
+      ? loadedConfig.storageRoot
+      : defaultLearningStorageRoot(effectiveEnv, resolveEnvUserHome(effectiveEnv));
+  const noteLanguages = readNoteLanguages(effectiveLsHome);
 
   return {
     state,
@@ -158,7 +184,9 @@ export function createLearningMcpServer(options: LearningMcpServerOptions): Lear
       }
 
       if (method === "tools/list") {
-        return jsonRpcResult(validId, { tools: listMcpTools(state === "ready" ? binding : null) });
+        return jsonRpcResult(validId, {
+          tools: listMcpTools(state === "ready" ? binding : null, noteLanguages),
+        });
       }
 
       if (method === "tools/call") {
@@ -171,7 +199,7 @@ export function createLearningMcpServer(options: LearningMcpServerOptions): Lear
         ) {
           return jsonRpcError(validId, -32602, "invalid_params: unknown tool ls_run_check");
         }
-        const validated = validateToolCall(params.name, params.arguments);
+        const validated = validateToolCall(params.name, params.arguments, noteLanguages);
         if (!validated.ok) {
           return jsonRpcError(validId, -32602, validated.message);
         }
