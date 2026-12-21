@@ -46,7 +46,7 @@ async function world() {
 type World = Awaited<ReturnType<typeof world>>;
 
 async function start(w: World, env = w.env, extra: Record<string, unknown> = {}) {
-  const ui = await startUiServer({ env, cwd: w.ws, port: 0, forbiddenRoots: [w.fake], ...extra });
+  const ui = await startUiServer({ env, cwd: w.ws, port: 0, forbiddenRoots: [w.fake], program: ["learning-scientist"], ...extra });
   closers.push(() => ui.close());
   const send = (path: string, opts: { method?: string; token?: string | null; host?: string; body?: unknown } = {}) =>
     new Promise<{ status: number; headers: Record<string, any>; text: string; json: any }>((resolve, reject) => {
@@ -100,8 +100,8 @@ describe("0.6.0 local page", () => {
   }, 180_000);
 
   test("1. version", () => {
-    expect(LEARNING_SCIENTIST_VERSION).toBe("0.6.0");
-    expect(SERVER_VERSION).toBe("0.6.0");
+    expect(LEARNING_SCIENTIST_VERSION).toBe("0.6.1");
+    expect(SERVER_VERSION).toBe("0.6.1");
   });
 
   test("2. only this machine with the token; one write method", async () => {
@@ -459,5 +459,28 @@ describe("0.6.0 release review fixes (spec section 11)", () => {
     for (const path of [`${base}/pending`, `${base}/health`, `${base}/command?kind=revoke`]) expect((await s.send(path)).text).not.toMatch(/learning-scientist (proposals|revoke|remember|review|doctor|install)/);
     const posixSide = await start(w);
     expect((await posixSide.get("/api/session")).copyableCommands).toBe(process.platform !== "win32");
+  }, 180_000);
+});
+
+describe("0.6.1 generated commands run as pasted", () => {
+  test("27. a configured program path is quoted and used everywhere", async () => {
+    const w = await world();
+    const s = await start(w, w.env, { program: ["/opt/my tools/learning-scientist"] });
+    const base = `/api/projects/${s.id(w.ws)}`;
+    expect((await s.get("/api/session")).program).toEqual(["/opt/my tools/learning-scientist"]);
+    const c = (await s.get(`${base}/pending`)).proposals[0].commands;
+    if (process.platform === "win32") return;
+    for (const command of [c.confirm, c.reject, (await s.get(`${base}/command?kind=revoke`)).command]) expect(command.startsWith("'/opt/my tools/learning-scientist' ")).toBe(true);
+  }, 180_000);
+
+  test.if(process.platform !== "win32")("28. by default the command starts with a program that really runs", async () => {
+    const w = await world();
+    const s = await start(w, w.env, { program: undefined });
+    const confirm = (await s.get(`/api/projects/${s.id(w.ws)}/pending`)).proposals[0].commands.confirm as string;
+    const program = confirm.slice(0, confirm.indexOf(" proposals confirm "));
+    expect(program).not.toBe("learning-scientist");
+    const r = spawnSync("sh", ["-c", `${program} --version`], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: w.home } });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(LEARNING_SCIENTIST_VERSION);
   }, 180_000);
 });

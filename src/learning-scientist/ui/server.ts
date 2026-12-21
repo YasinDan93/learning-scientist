@@ -34,6 +34,7 @@ export interface StartUiServerOptions {
   readonly forbiddenRoots?: readonly string[];
   readonly now?: () => number;
   readonly platform?: string;
+  readonly program?: readonly string[];
 }
 
 export interface UiServerHandle {
@@ -156,6 +157,7 @@ export function createUiRequestHandler(
     ...(options.forbiddenRoots !== undefined ? { forbiddenRoots: options.forbiddenRoots } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
     ...(options.platform !== undefined ? { platform: options.platform } : {}),
+    ...(options.program !== undefined ? { program: options.program } : {}),
   });
   const token = randomBytes(24).toString("hex");
   let sessionLastProject: string | null = null;
@@ -237,7 +239,11 @@ export function createUiRequestHandler(
       sendJson(
         res,
         200,
-        { lastProject: sessionLastProject, copyableCommands: ctx.copyableCommands },
+        {
+          lastProject: sessionLastProject,
+          copyableCommands: ctx.copyableCommands,
+          program: ctx.program,
+        },
         isHead,
       );
       return;
@@ -524,6 +530,7 @@ export async function runUiCliForeground(input: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly cwd: string;
   readonly usageText: string;
+  readonly program?: readonly string[];
 }): Promise<number> {
   const parsed = parseUiCliArgs(input.args);
   if (!parsed.ok) {
@@ -537,6 +544,7 @@ export async function runUiCliForeground(input: {
       env: input.env,
       cwd: input.cwd,
       port: parsed.port,
+      ...(input.program !== undefined ? { program: input.program } : {}),
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

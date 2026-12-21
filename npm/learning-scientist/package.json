@@ -1,6 +1,6 @@
 {
   "name": "learning-scientist",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Local-first project memory for coding agents (Claude Code, Codex, Antigravity, and MCP clients).",
   "license": "Apache-2.0",
   "bin": {
@@ -16,10 +16,10 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "learning-scientist-darwin-arm64": "0.6.0",
-    "learning-scientist-darwin-x64": "0.6.0",
-    "learning-scientist-linux-arm64": "0.6.0",
-    "learning-scientist-linux-x64": "0.6.0",
-    "learning-scientist-windows-x64": "0.6.0"
+    "learning-scientist-darwin-arm64": "0.6.1",
+    "learning-scientist-darwin-x64": "0.6.1",
+    "learning-scientist-linux-arm64": "0.6.1",
+    "learning-scientist-linux-x64": "0.6.1",
+    "learning-scientist-windows-x64": "0.6.1"
   }
 }

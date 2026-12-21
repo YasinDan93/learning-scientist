@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.1 - 2026-12-21
+
+### Fixed
+
+- **UI commands use the running program's full path**: `startUiServer` accepts optional `program?: readonly string[]` (defaulting to `[process.execPath]` for compiled binaries or `[process.execPath, <cli/main.ts>]` when run from source), `learning-scientist ui` passes its own executable path, and all UI-generated commands (`pending` confirm/reject, `health.hosts[].fix`, `/command`) quote every segment via `quoteCliArg` so pasted commands work without `learning-scientist` on `PATH` (external tool commands such as `claude mcp list` are unchanged). `/api/session` exposes `program: string[]`, which Windows itemized argument views display in the **Program** row.
+- **Selecting another item preserves search, filters, and drafts**: self-initiated URL hash updates use `history.pushState` / `history.replaceState` with tracked hash state so changing the selected note/record/proposal/health item in the same project and tab no longer triggers an external navigation reload; search text, tag/channel filters, and open **Remember** drafts are preserved without re-fetching the list, while browser back/forward, reload, and manual hash edits still restore state accurately.
+- **Unsubmitted UI inputs are preserved and isolated**: **Remember** drafts (per project), **Correct this note** drafts (per project and revision ID), **Reject reason** inputs (per project and proposal ID), and unsaved **Settings** edits survive language switches, manual refreshes, and returning to the page without leaking to other projects or notes.
+
+### Changed
+
+- No storage schema change, no hook or MCP config content change, and zero new dependencies.
+
 ## 0.6.0 - 2026-12-20
 
 ### Added

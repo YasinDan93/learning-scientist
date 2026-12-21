@@ -84,6 +84,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
 .args-box{border:1px solid var(--line);border-radius:8px;padding:10px 12px;background:var(--bg);margin-top:6px}
 .args-box .kv{margin-top:6px}
 .args-box code{white-space:pre-wrap;word-break:normal;overflow-wrap:anywhere}
+.arg-stack{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
 .kv{display:grid;grid-template-columns:130px 1fr;gap:4px 10px;font-size:13px}
 .field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
 .field label{font-weight:600;font-size:13px}
@@ -272,6 +273,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     reset: ["还原", "還原", "Reset"],
     saved: ["已保存", "已儲存", "Saved"],
     noChanges: ["当前没有未保存的改动。", "目前沒有未儲存的變動。", "No unsaved changes."],
+    settingsRefreshUnsaved: ["有未保存的改动，请先保存或还原再刷新", "有未儲存的變動，請先儲存或還原再重新整理", "You have unsaved changes. Save or reset before refreshing."],
     diffTitle: ["即将保存的改动", "即將儲存的變動", "Pending changes"],
     settingsNote: ["仅修改 ~/.learning-scientist/ui-settings.json，不改动笔记库或任何工具配置；召回设置在下次召回时立即生效。", "僅修改 ~/.learning-scientist/ui-settings.json，不改動筆記本或任何工具設定；召回設定將於下次召回時立即生效。", "Only updates ~/.learning-scientist/ui-settings.json; notebooks and host configs are never modified. Recall settings take effect on the next recall."],
     agentNotice: ["当前处于代理环境中：设置改动仅在本次页面生效，不写入磁盘。", "目前處於代理環境中：設定變動僅在本次頁面生效，不寫入磁碟。", "Running inside an agent environment: setting changes apply only to this page session and are not saved to disk."],
@@ -348,6 +350,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
   let draftProjBudgetRaw = {};
   let selectedOverrideProjId = "";
   let copyableCommands = false;
+  let sessionProgram = ["learning-scientist"];
   let agentReadOnly = false;
   let activeProjectId = null;
   let viewMode = "pick"; // "pick" | "project" | "settings"
@@ -357,15 +360,16 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
   let selectedVia = "";
   let tabData = null; // null | { projectId, tab, lang, payload }
   let selectedItemKey = null;
+  let activeNoteRevisionId = null;
   let noteDetailCache = new Map();
   let showingOriginal = new Set();
   let settingsFeedback = "";
+  let settingsRefreshBlocked = false;
   let healthSummaryByProject = new Map();
   let proposalReasons = new Map();
   let proposalRejectCmdCache = new Map();
-  let showRememberForm = false;
-  let showCorrectForRev = null;
-  let correctFormDirty = false;
+  let rememberDrafts = new Map(); // projectId -> { open, key, summary, conditions, tags }
+  let correctDrafts = new Map(); // projectId + "\0" + revisionId -> { open, field, text, reason, textEdited }
   let currentListKeys = [];
   let pendingPreserve = null; // null | { projectId, tab, prevListKeys, scrollState }
   let inFlightLoad = null; // null | { epoch, projectId, tab, lang, reqSeq }
@@ -376,7 +380,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
   let lastAutoRefreshAt = 0;
   let autoRefreshTimer = null;
   const AUTO_REFRESH_COOLDOWN_MS = 1000;
-  let suppressHashChange = false;
+  let lastSyncedHash = location.hash || "";
   let searchTimer = null;
   let reasonTimer = null;
   let tabRequestSeq = 0;
@@ -460,6 +464,47 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
 
   function proposalCacheKey(projectId, proposalId) {
     return String(projectId || "") + "\\u0000" + String(proposalId || "");
+  }
+
+  function correctDraftKey(projectId, revisionId) {
+    return String(projectId || "") + "\\u0000" + String(revisionId || "");
+  }
+
+  function getOrCreateRememberDraft(projectId) {
+    const key = String(projectId || "");
+    let d = rememberDrafts.get(key);
+    if (!d) {
+      d = { open: false, key: "", summary: "", conditions: "", tags: "" };
+      rememberDrafts.set(key, d);
+    }
+    return d;
+  }
+
+  function isRememberDraftOpenAndDirty(projectId) {
+    if (!projectId) return false;
+    const d = rememberDrafts.get(String(projectId));
+    if (!d || !d.open) return false;
+    return (
+      d.key.trim().length > 0 ||
+      d.summary.trim().length > 0 ||
+      d.conditions.trim().length > 0 ||
+      d.tags.trim().length > 0
+    );
+  }
+
+  function isCorrectDraftOpenAndDirty(projectId, revisionId) {
+    if (!projectId || !revisionId) return false;
+    const d = correctDrafts.get(correctDraftKey(projectId, revisionId));
+    if (!d || !d.open) return false;
+    return d.reason.trim().length > 0 || d.textEdited || d.field !== "summary";
+  }
+
+  function sameStringArray(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
   }
 
   function bumpViewEpoch() {
@@ -597,17 +642,20 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
 
   function syncHash(replace) {
     const nextHash = buildHash();
+    lastSyncedHash = nextHash;
     if (location.hash === nextHash) return;
-    suppressHashChange = true;
-    try {
-      if (replace && typeof history !== "undefined" && typeof history.replaceState === "function") {
-        history.replaceState(null, "", location.pathname + location.search + nextHash);
-      } else {
-        location.hash = nextHash;
+    const nextUrl = location.pathname + location.search + nextHash;
+    if (typeof history !== "undefined") {
+      if (replace && typeof history.replaceState === "function") {
+        history.replaceState(null, "", nextUrl);
+        return;
       }
-    } finally {
-      Promise.resolve().then(() => { suppressHashChange = false; });
+      if (!replace && typeof history.pushState === "function") {
+        history.pushState(null, "", nextUrl);
+        return;
+      }
     }
+    location.hash = nextHash;
   }
 
   async function apiGet(path) {
@@ -843,6 +891,74 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       if (activeProjectId) selectedOverrideProjId = activeProjectId;
       else if (projects.length > 0) selectedOverrideProjId = projects[0].id;
     }
+    settingsRefreshBlocked = false;
+  }
+
+  function computeDraftSettingsState() {
+    if (!draftSettings) {
+      return { diffs: [], projectPatch: {}, hasValidationError: false };
+    }
+    let hasValidationError = false;
+    if (!parseBudgetInput(draftBudgetRaw).ok) {
+      hasValidationError = true;
+    }
+    for (const pid of Object.keys(draftProjBudgetRaw)) {
+      if (!parseBudgetInput(draftProjBudgetRaw[pid]).ok) {
+        hasValidationError = true;
+      }
+    }
+
+    const keys = ["language", "theme", "homePage", "openLastProject", "recallBudgetBytes", "tagTable"];
+    const diffs = [];
+    for (const k of keys) {
+      if (draftSettings[k] !== settings[k]) {
+        diffs.push({ kind: "global", key: k, oldV: settings[k], newV: draftSettings[k] });
+      }
+    }
+
+    const allProjIds = [...new Set([
+      ...Object.keys(settings.projects || {}),
+      ...Object.keys(draftSettings.projects || {}),
+    ])];
+    const projectPatch = {};
+    for (const pid of allProjIds) {
+      const oldOv = (settings.projects && settings.projects[pid]) || {};
+      const newOv = (draftSettings.projects && draftSettings.projects[pid]) || {};
+      const oldB = typeof oldOv.recallBudgetBytes === "number" ? oldOv.recallBudgetBytes : null;
+      const newB = typeof newOv.recallBudgetBytes === "number" ? newOv.recallBudgetBytes : null;
+      const oldT = typeof oldOv.tagTable === "boolean" ? oldOv.tagTable : null;
+      const newT = typeof newOv.tagTable === "boolean" ? newOv.tagTable : null;
+      if (oldB !== newB) {
+        diffs.push({ kind: "proj", pid, key: "recallBudgetBytes", oldV: oldB, newV: newB });
+        projectPatch[pid] = { ...(projectPatch[pid] || {}), recallBudgetBytes: newB };
+      }
+      if (oldT !== newT) {
+        diffs.push({ kind: "proj", pid, key: "tagTable", oldV: oldT, newV: newT });
+        projectPatch[pid] = { ...(projectPatch[pid] || {}), tagTable: newT };
+      }
+    }
+    return { diffs, projectPatch, hasValidationError };
+  }
+
+  function hasUnsavedSettingsChanges() {
+    const state = computeDraftSettingsState();
+    return state.diffs.length > 0 || state.hasValidationError;
+  }
+
+  function updateSettingsRefreshNotice() {
+    const slot = $("settingsRefreshNotice");
+    if (viewMode === "settings" && settingsRefreshBlocked && hasUnsavedSettingsChanges()) {
+      if (slot) {
+        slot.replaceChildren(el("div", "banner warn", t("settingsRefreshUnsaved")));
+        slot.hidden = false;
+      }
+    } else {
+      settingsRefreshBlocked = false;
+      if (slot) {
+        slot.replaceChildren();
+        slot.hidden = true;
+      }
+    }
   }
 
   function parseBudgetInput(rawStr) {
@@ -937,10 +1053,12 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
   }
 
   function isCommandFormDirty() {
-    if (viewMode !== "project") return false;
+    if (viewMode !== "project" || !activeProjectId) return false;
     if (activeTab === "notes") {
-      if (showRememberForm && hasFilledTextInputs($("rememberFormPanel"))) return true;
-      if (showCorrectForRev !== null && correctFormDirty) return true;
+      if (isRememberDraftOpenAndDirty(activeProjectId)) return true;
+      if (activeNoteRevisionId && isCorrectDraftOpenAndDirty(activeProjectId, activeNoteRevisionId)) {
+        return true;
+      }
     }
     if (activeTab === "health" && selectedItemKey === "revoke") {
       if (hasFilledTextInputs($("revokeFormCard"))) return true;
@@ -1083,9 +1201,11 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     bumpViewEpoch();
     tabData = null;
     pendingPreserve = null;
+    activeNoteRevisionId = null;
     draftSettings = null;
     draftDirty = false;
     settingsFeedback = "";
+    settingsRefreshBlocked = false;
     $("list").replaceChildren();
     $("detail").replaceChildren();
     renderProjectPicker(replaceHash);
@@ -1095,6 +1215,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     bumpViewEpoch();
     tabData = null;
     pendingPreserve = null;
+    activeNoteRevisionId = null;
     if (projectIdOpt && projects.some((p) => p.id === projectIdOpt)) {
       activeProjectId = projectIdOpt;
     }
@@ -1107,6 +1228,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     draftSettings = null;
     draftDirty = false;
     settingsFeedback = "";
+    settingsRefreshBlocked = false;
     if (activeProjectId) {
       viewMode = "project";
       syncHash(Boolean(replaceHash));
@@ -1122,15 +1244,14 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     draftSettings = null;
     draftDirty = false;
     settingsFeedback = "";
+    settingsRefreshBlocked = false;
     activeTab = VALID_TABS.has(tabKey) ? tabKey : (settings.homePage || "records");
     if (o.clearFilters) {
       selectedTag = "";
       searchQuery = "";
     }
     selectedItemKey = o.selectedKey !== undefined ? o.selectedKey : null;
-    showRememberForm = false;
-    showCorrectForRev = null;
-    correctFormDirty = false;
+    activeNoteRevisionId = null;
     syncHash(Boolean(o.replaceHash));
     return reloadProjectView({ preserveSelection: false });
   }
@@ -1213,8 +1334,17 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
   function applySessionResponse(sessRes) {
     if (!sessRes || typeof sessRes !== "object") return;
     const nextCopyable = sessRes.copyableCommands === true;
-    const changed = nextCopyable !== copyableCommands;
+    const nextProgram =
+      Array.isArray(sessRes.program) && sessRes.program.length > 0
+        ? sessRes.program.map((x) => String(x))
+        : sessionProgram;
+    const programChanged = !sameStringArray(nextProgram, sessionProgram);
+    const changed = nextCopyable !== copyableCommands || programChanged;
     copyableCommands = nextCopyable;
+    sessionProgram = nextProgram;
+    if (programChanged) {
+      proposalRejectCmdCache.clear();
+    }
     if (!changed) return;
     if (viewMode === "project" && activeProjectId) {
       renderCurrentTabView();
@@ -1314,6 +1444,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     draftSettings = null;
     draftDirty = false;
     settingsFeedback = "";
+    settingsRefreshBlocked = false;
     if (explicitTab && VALID_TABS.has(explicitTab)) {
       activeTab = explicitTab;
     } else if (resetTab) {
@@ -1323,10 +1454,8 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     searchQuery = "";
     selectedVia = "";
     selectedItemKey = explicitItemKey !== undefined ? explicitItemKey : null;
+    activeNoteRevisionId = null;
     showingOriginal = new Set();
-    showRememberForm = false;
-    showCorrectForRev = null;
-    correctFormDirty = false;
 
     syncHash(Boolean(replaceHash));
 
@@ -1373,6 +1502,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     bumpViewEpoch();
     tabData = null;
     noteDetailCache = new Map();
+    activeNoteRevisionId = null;
     currentListKeys = [];
     showLoadingState();
 
@@ -1456,14 +1586,8 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
               }
             }
             selectedItemKey = nextKey;
-            if (selectedItemKey !== prevSelectedKey) {
-              showCorrectForRev = null;
-              correctFormDirty = false;
-            }
           } else {
             selectedItemKey = null;
-            showCorrectForRev = null;
-            correctFormDirty = false;
           }
         }
         pendingPreserve = null;
@@ -1700,10 +1824,12 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
   function renderNotesView() {
     const data = ensureMatchingTabData("notes");
     if (!data) return;
+    const ownerProjectId = tabData.projectId;
     const listEl = $("list");
     const detailEl = $("detail");
     listEl.replaceChildren();
     detailEl.replaceChildren();
+    activeNoteRevisionId = null;
 
     if (setStatusBanner(data.status)) {
       currentListKeys = [];
@@ -1724,9 +1850,11 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     remBtn.type = "button";
     const rememberPanel = el("div", "inline-form");
     rememberPanel.id = "rememberFormPanel";
-    rememberPanel.hidden = !showRememberForm;
+    const initialRemDraft = getOrCreateRememberDraft(ownerProjectId);
+    rememberPanel.hidden = !initialRemDraft.open;
 
     const renderRememberForm = () => {
+      const draft = getOrCreateRememberDraft(ownerProjectId);
       rememberPanel.replaceChildren();
       rememberPanel.append(el("div", "card-title", copyableCommands ? t("rememberTitle") : t("rememberTitleWin")));
       const remHint = el("small", "dim prose", copyableCommands ? t("cmdReadOnlyHint") : t("cmdReadOnlyHintWin"));
@@ -1734,21 +1862,25 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       remHint.style.marginBottom = "8px";
       rememberPanel.append(remHint);
 
-      const addInput = (labelText, ph, isTextarea) => {
+      const addInput = (labelText, ph, isTextarea, fieldKey) => {
         const f = el("div", "field");
         f.append(el("label", "", labelText));
         const inp = el(isTextarea ? "textarea" : "input");
         if (!isTextarea) inp.type = "text";
         if (ph) inp.placeholder = ph;
+        inp.value = draft[fieldKey] || "";
+        inp.oninput = () => {
+          draft[fieldKey] = inp.value;
+        };
         f.append(inp);
         rememberPanel.append(f);
         return inp;
       };
 
-      const keyInp = addInput(t("keyLabel"), t("keyPh"), false);
-      const sumInp = addInput(t("summaryReqLabel"), t("summaryPh"), true);
-      const condInp = addInput(t("conditionsOptLabel"), "", false);
-      const tagsInp = addInput(t("tagsOptLabel"), "release,api", false);
+      const keyInp = addInput(t("keyLabel"), t("keyPh"), false, "key");
+      const sumInp = addInput(t("summaryReqLabel"), t("summaryPh"), true, "summary");
+      const condInp = addInput(t("conditionsOptLabel"), "", false, "conditions");
+      const tagsInp = addInput(t("tagsOptLabel"), "release,api", false, "tags");
 
       const errSlot = el("div", "bad");
       const outSlot = el("div");
@@ -1771,13 +1903,14 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
         if (tagsInp.value.trim()) params.set("tags", tagsInp.value.trim());
         try {
           const res = await apiGet("/api/projects/" + encodeURIComponent(snap.projectId) + "/command?" + params.toString());
-          if (seq !== rememberCmdReqSeq || !isCurrentView(snap) || !showRememberForm) return;
+          const curDraft = rememberDrafts.get(String(snap.projectId || ""));
+          if (seq !== rememberCmdReqSeq || !isCurrentView(snap) || !curDraft || !curDraft.open) return;
           outSlot.replaceChildren(makeCommandBlock(t("generatedCmdTitle"), res.command, res.args, {
             winLabel: t("generatedArgsTitle"),
-            program: "learning-scientist",
           }));
         } catch (err) {
-          if (seq !== rememberCmdReqSeq || !isCurrentView(snap) || !showRememberForm) return;
+          const curDraft = rememberDrafts.get(String(snap.projectId || ""));
+          if (seq !== rememberCmdReqSeq || !isCurrentView(snap) || !curDraft || !curDraft.open) return;
           errSlot.textContent = t("loadError") + ": " + String(err && err.message ? err.message : err);
         }
       };
@@ -1785,11 +1918,12 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       rememberPanel.append(btnRow, errSlot, outSlot);
     };
 
-    if (showRememberForm) renderRememberForm();
+    if (initialRemDraft.open) renderRememberForm();
     remBtn.onclick = () => {
-      showRememberForm = !showRememberForm;
-      rememberPanel.hidden = !showRememberForm;
-      if (showRememberForm && rememberPanel.childNodes.length === 0) {
+      const draft = getOrCreateRememberDraft(ownerProjectId);
+      draft.open = !draft.open;
+      rememberPanel.hidden = !draft.open;
+      if (draft.open && rememberPanel.childNodes.length === 0) {
         renderRememberForm();
       }
     };
@@ -1959,17 +2093,18 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       card.append(el("div", "dim", summaryText));
 
       const select = (userClick) => {
-        if (selectedItemKey !== n.claimKey) {
-          showCorrectForRev = null;
-          correctFormDirty = false;
-        } else if (userClick) {
-          showCorrectForRev = null;
-          correctFormDirty = false;
-        }
+        const alreadyDisplayed = Boolean(
+          userClick &&
+          selectedItemKey === n.claimKey &&
+          activeNoteRevisionId !== null &&
+          detailEl.childNodes.length > 0
+        );
         selectedItemKey = n.claimKey;
         syncNotesLeftSelection(n.claimKey);
         syncHash(!userClick);
-        loadAndRenderNoteDetail(n.claimKey);
+        if (!alreadyDisplayed) {
+          loadAndRenderNoteDetail(n.claimKey);
+        }
         if (userClick && isNarrowScreen()) scrollToSection("detail");
       };
       card.onclick = () => select(true);
@@ -2004,6 +2139,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       }
       return;
     }
+    activeNoteRevisionId = null;
     detailEl.replaceChildren(makeMobileBackButton(), el("div", "card dim", t("loading")));
     try {
       const url = "/api/projects/" + encodeURIComponent(snap.projectId) + "/notes/" + encodeURIComponent(claimKey) + "?lang=" + encodeURIComponent(snap.lang);
@@ -2036,6 +2172,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     const detailEl = $("detail");
     detailEl.replaceChildren();
     detailEl.append(makeMobileBackButton());
+    activeNoteRevisionId = note.revisionId;
 
     const card = el("div", "card");
     const top = el("div", "between");
@@ -2055,10 +2192,12 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     }
     card.append(el("small", "", metaParts.join(" · ")));
 
-    // Inline correction command builder
+    // Inline correction command builder (draft isolated per projectId + revisionId)
+    const cKey = correctDraftKey(ownerProjectId, note.revisionId);
     const correctPanel = el("div", "inline-form");
     correctPanel.id = "correctFormPanel";
-    correctPanel.hidden = showCorrectForRev !== note.revisionId;
+    const existingCorrectDraft = correctDrafts.get(cKey);
+    correctPanel.hidden = !(existingCorrectDraft && existingCorrectDraft.open);
     const defaultCorrectFieldText = (field) => {
       if (field === "summary") return note.summary || "";
       if (field === "conditions") return note.conditions || "";
@@ -2066,8 +2205,22 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       if (field === "tags") return (note.tags || []).join(",");
       return "";
     };
+    const getOrCreateCorrectDraft = () => {
+      let d = correctDrafts.get(cKey);
+      if (!d) {
+        d = {
+          open: false,
+          field: "summary",
+          text: defaultCorrectFieldText("summary"),
+          reason: "",
+          textEdited: false,
+        };
+        correctDrafts.set(cKey, d);
+      }
+      return d;
+    };
     const renderCorrectForm = () => {
-      correctFormDirty = false;
+      const draft = getOrCreateCorrectDraft();
       correctPanel.replaceChildren();
       correctPanel.append(el("div", "card-title", copyableCommands ? t("correctTitle") : t("correctTitleWin")));
       const corHint = el("small", "dim prose", copyableCommands ? t("cmdReadOnlyHint") : t("cmdReadOnlyHintWin"));
@@ -2084,14 +2237,14 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
         ["detail", formatFieldName("detail")],
         ["tags", formatFieldName("tags")],
         ["label", formatFieldName("label")],
-      ], "summary");
+      ], draft.field || "summary");
       fieldWrap.append(fieldSel);
       correctPanel.append(fieldWrap);
 
       const textWrap = el("div", "field");
       textWrap.append(el("label", "", t("correctTextLabel")));
       const textInp = el("textarea");
-      textInp.value = defaultCorrectFieldText("summary");
+      textInp.value = draft.textEdited ? draft.text : defaultCorrectFieldText(fieldSel.value);
       textWrap.append(textInp);
       correctPanel.append(textWrap);
 
@@ -2099,21 +2252,23 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       reasonWrap.append(el("label", "", t("correctReasonLabel")));
       const reasonInp = el("input");
       reasonInp.type = "text";
+      reasonInp.value = draft.reason || "";
       reasonWrap.append(reasonInp);
       correctPanel.append(reasonWrap);
 
-      const updateCorrectDirty = () => {
-        correctFormDirty =
-          reasonInp.value.trim().length > 0 ||
-          textInp.value !== defaultCorrectFieldText(fieldSel.value) ||
-          fieldSel.value !== "summary";
-      };
       fieldSel.onchange = () => {
-        textInp.value = defaultCorrectFieldText(fieldSel.value);
-        updateCorrectDirty();
+        draft.field = fieldSel.value;
+        draft.text = defaultCorrectFieldText(fieldSel.value);
+        draft.textEdited = false;
+        textInp.value = draft.text;
       };
-      textInp.oninput = updateCorrectDirty;
-      reasonInp.oninput = updateCorrectDirty;
+      textInp.oninput = () => {
+        draft.text = textInp.value;
+        draft.textEdited = textInp.value !== defaultCorrectFieldText(fieldSel.value);
+      };
+      reasonInp.oninput = () => {
+        draft.reason = reasonInp.value;
+      };
 
       const errSlot = el("div", "bad");
       const outSlot = el("div");
@@ -2141,15 +2296,16 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
         });
         try {
           const res = await apiGet("/api/projects/" + encodeURIComponent(snap.projectId) + "/command?" + params.toString());
-          if (seq !== correctCmdReqSeq || !isCurrentView(snap, { selectedKey: note.claimKey }) || showCorrectForRev !== expectedRevId) {
+          const curDraft = correctDrafts.get(correctDraftKey(snap.projectId, expectedRevId));
+          if (seq !== correctCmdReqSeq || !isCurrentView(snap, { selectedKey: note.claimKey }) || !curDraft || !curDraft.open) {
             return;
           }
           outSlot.replaceChildren(makeCommandBlock(t("generatedCmdTitle"), res.command, res.args, {
             winLabel: t("generatedArgsTitle"),
-            program: "learning-scientist",
           }));
         } catch (err) {
-          if (seq !== correctCmdReqSeq || !isCurrentView(snap, { selectedKey: note.claimKey }) || showCorrectForRev !== expectedRevId) {
+          const curDraft = correctDrafts.get(correctDraftKey(snap.projectId, expectedRevId));
+          if (seq !== correctCmdReqSeq || !isCurrentView(snap, { selectedKey: note.claimKey }) || !curDraft || !curDraft.open) {
             return;
           }
           errSlot.textContent = t("loadError") + ": " + String(err && err.message ? err.message : err);
@@ -2157,13 +2313,12 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       };
       correctPanel.append(genBtn, errSlot, outSlot);
     };
-    if (showCorrectForRev === note.revisionId) renderCorrectForm();
+    if (existingCorrectDraft && existingCorrectDraft.open) renderCorrectForm();
     correctBtn.onclick = () => {
-      showCorrectForRev = showCorrectForRev === note.revisionId ? null : note.revisionId;
-      correctPanel.hidden = showCorrectForRev !== note.revisionId;
-      if (showCorrectForRev !== note.revisionId) {
-        correctFormDirty = false;
-      } else if (correctPanel.childNodes.length === 0) {
+      const draft = getOrCreateCorrectDraft();
+      draft.open = !draft.open;
+      correctPanel.hidden = !draft.open;
+      if (draft.open && correctPanel.childNodes.length === 0) {
         renderCorrectForm();
       }
     };
@@ -2235,8 +2390,6 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
         btn.type = "button";
         btn.onclick = () => {
           selectedItemKey = lk.claimKey;
-          showCorrectForRev = null;
-          correctFormDirty = false;
           syncHash(false);
           const foundInList = hasMatchingTabData("notes") && syncNotesLeftSelection(lk.claimKey);
           if (foundInList) {
@@ -2287,7 +2440,11 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
 
   function makeArgsBlock(label, args, options) {
     const opts = options || {};
-    const program = opts.program || "learning-scientist";
+    const programParts = Array.isArray(opts.program)
+      ? opts.program
+      : (typeof opts.program === "string" && opts.program.length > 0
+          ? [opts.program]
+          : sessionProgram);
     const wrap = el("div");
     wrap.append(el("div", "sec-title", label));
     wrap.append(el("div", "banner warn", t("winNoCopyCmdNotice")));
@@ -2308,7 +2465,16 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
         kv.append(el("small", "", k));
         kv.append(el("code", "", v));
       };
-      addRow(t("argProgram"), program);
+      kv.append(el("small", "", t("argProgram")));
+      if (programParts.length <= 1) {
+        kv.append(el("code", "", programParts[0] || "learning-scientist"));
+      } else {
+        const stack = el("div", "arg-stack");
+        for (const part of programParts) {
+          stack.append(el("code", "", String(part)));
+        }
+        kv.append(stack);
+      }
       const arr = Array.isArray(list) ? list : [];
       let i = 0;
       while (i < arr.length) {
@@ -2499,7 +2665,6 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       const defaultConfirmArgs = p.args && Array.isArray(p.args.confirm) ? p.args.confirm : [];
       card.append(makeCommandBlock(t("confirmCmd"), defaultConfirmCmd, defaultConfirmArgs, {
         winLabel: t("confirmArgsTitle"),
-        program: "learning-scientist",
         hint: t("confirmCmdHint"),
       }));
 
@@ -2530,7 +2695,6 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
         hasCachedReject ? cachedReject.args : defaultRejectArgs,
         {
           winLabel: t("rejectArgsTitle"),
-          program: "learning-scientist",
           copyLabel: t("copyRejectCmd"),
           disabled: !hasCachedReject,
         }
@@ -2844,7 +3008,6 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
           if (seq !== revokeCmdReqSeq || !isCurrentView(snap, { selectedKey: "revoke" })) return;
           outSlot.replaceChildren(makeCommandBlock(t("generatedCmdTitle"), res.command, res.args, {
             winLabel: t("generatedArgsTitle"),
-            program: "learning-scientist",
           }));
         } catch (err) {
           if (seq !== revokeCmdReqSeq || !isCurrentView(snap, { selectedKey: "revoke" })) return;
@@ -2973,6 +3136,10 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       formCard.append(el("div", "banner warn", t("agentNotice")));
     }
 
+    const refreshNoticeSlot = el("div");
+    refreshNoticeSlot.id = "settingsRefreshNotice";
+    formCard.append(refreshNoticeSlot);
+
     const addSelectField = (id, label, options, key) => {
       const f = el("div", "field");
       const lab = el("label", "", label);
@@ -2984,6 +3151,8 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
         draftDirty = true;
         draftSettings[key] = (key === "openLastProject" || key === "tagTable") ? sel.value === "true" : sel.value;
         settingsFeedback = "";
+        settingsRefreshBlocked = false;
+        updateSettingsRefreshNotice();
         renderSettingsDiffPanel(detailEl);
       };
       f.append(lab, sel);
@@ -3042,6 +3211,8 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
         draftSettings.recallBudgetBytes = parsed.value;
       }
       settingsFeedback = "";
+      settingsRefreshBlocked = false;
+      updateSettingsRefreshNotice();
       renderSettingsDiffPanel(detailEl);
     };
     budgetField.append(budgetLab, budgetInput);
@@ -3111,6 +3282,8 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
           }
         }
         settingsFeedback = "";
+        settingsRefreshBlocked = false;
+        updateSettingsRefreshNotice();
         renderSettingsDiffPanel(detailEl);
       };
       pBudgetField.append(pBudgetLab, pBudgetInput);
@@ -3141,6 +3314,8 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
           draftSettings.projects[selectedOverrideProjId] = entry;
         }
         settingsFeedback = "";
+        settingsRefreshBlocked = false;
+        updateSettingsRefreshNotice();
         renderSettingsDiffPanel(detailEl);
       };
       pTagField.append(pTagLab, pTagSel);
@@ -3148,6 +3323,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     }
 
     listEl.append(formCard);
+    updateSettingsRefreshNotice();
     renderSettingsDiffPanel(detailEl);
   }
 
@@ -3166,45 +3342,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     const card = el("div", "card");
     card.append(el("div", "card-title", t("diffTitle")));
 
-    let hasValidationError = false;
-    if (!parseBudgetInput(draftBudgetRaw).ok) {
-      hasValidationError = true;
-    }
-    for (const pid of Object.keys(draftProjBudgetRaw)) {
-      if (!parseBudgetInput(draftProjBudgetRaw[pid]).ok) {
-        hasValidationError = true;
-      }
-    }
-
-    const keys = ["language", "theme", "homePage", "openLastProject", "recallBudgetBytes", "tagTable"];
-    const diffs = [];
-    for (const k of keys) {
-      if (draftSettings[k] !== settings[k]) {
-        diffs.push({ kind: "global", key: k, oldV: settings[k], newV: draftSettings[k] });
-      }
-    }
-
-    const allProjIds = [...new Set([
-      ...Object.keys(settings.projects || {}),
-      ...Object.keys(draftSettings.projects || {}),
-    ])];
-    const projectPatch = {};
-    for (const pid of allProjIds) {
-      const oldOv = (settings.projects && settings.projects[pid]) || {};
-      const newOv = (draftSettings.projects && draftSettings.projects[pid]) || {};
-      const oldB = typeof oldOv.recallBudgetBytes === "number" ? oldOv.recallBudgetBytes : null;
-      const newB = typeof newOv.recallBudgetBytes === "number" ? newOv.recallBudgetBytes : null;
-      const oldT = typeof oldOv.tagTable === "boolean" ? oldOv.tagTable : null;
-      const newT = typeof newOv.tagTable === "boolean" ? newOv.tagTable : null;
-      if (oldB !== newB) {
-        diffs.push({ kind: "proj", pid, key: "recallBudgetBytes", oldV: oldB, newV: newB });
-        projectPatch[pid] = { ...(projectPatch[pid] || {}), recallBudgetBytes: newB };
-      }
-      if (oldT !== newT) {
-        diffs.push({ kind: "proj", pid, key: "tagTable", oldV: oldT, newV: newT });
-        projectPatch[pid] = { ...(projectPatch[pid] || {}), tagTable: newT };
-      }
-    }
+    const { diffs, projectPatch, hasValidationError } = computeDraftSettingsState();
 
     if (hasValidationError) {
       card.append(el("div", "banner bad", t("budgetInvalidErr")));
@@ -3239,6 +3377,8 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     saveBtn.type = "button";
     saveBtn.disabled = diffs.length === 0 || hasValidationError;
     saveBtn.onclick = async () => {
+      settingsRefreshBlocked = false;
+      updateSettingsRefreshNotice();
       const patch = {};
       for (const d of diffs) {
         if (d.kind === "global") patch[d.key] = d.newV;
@@ -3308,6 +3448,103 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     detailEl.append(card);
   }
 
+  function selectItemInCurrentTab(itemKey) {
+    if (!hasMatchingTabData()) return false;
+    if (!itemKey) return true;
+    const ownerProjectId = tabData.projectId;
+    const ownerLang = tabData.lang;
+    const data = tabData.payload;
+    const listEl = $("list");
+
+    const syncCardSelection = (key) => {
+      let matched = null;
+      listEl.querySelectorAll(".pick[data-key]").forEach((x) => {
+        const isMatch = x.dataset.key === key;
+        if (isMatch) matched = x;
+        x.setAttribute("aria-selected", isMatch ? "true" : "false");
+      });
+      return matched;
+    };
+
+    if (activeTab === "notes") {
+      if (currentListKeys.includes(itemKey)) {
+        selectedItemKey = itemKey;
+        syncNotesLeftSelection(itemKey);
+        loadAndRenderNoteDetail(itemKey);
+        return true;
+      }
+      return false;
+    }
+
+    if (activeTab === "records") {
+      const allRecords = data.records || [];
+      if (currentListKeys.includes(itemKey)) {
+        const rec = allRecords.find((r) => r.deliveryId === itemKey);
+        if (rec) {
+          selectedItemKey = itemKey;
+          syncCardSelection(itemKey);
+          renderRecordDetail(rec, ownerProjectId, ownerLang);
+          return true;
+        }
+      }
+      if (allRecords.some((r) => r.deliveryId === itemKey)) {
+        selectedVia = "";
+        selectedItemKey = itemKey;
+        renderRecordsView();
+        return true;
+      }
+      return false;
+    }
+
+    if (activeTab === "pending") {
+      if (currentListKeys.includes(itemKey)) {
+        const proposals = data.proposals || [];
+        const conflicts = data.conflicts || [];
+        let found = null;
+        if (itemKey.startsWith("p:")) {
+          const p = proposals.find((x) => "p:" + x.id === itemKey);
+          if (p) found = { kind: "proposal", key: itemKey, data: p };
+        } else if (itemKey.startsWith("c:")) {
+          const c = conflicts.find((x) => "c:" + x.claimKey === itemKey);
+          if (c) found = { kind: "conflict", key: itemKey, data: c };
+        }
+        if (found) {
+          selectedItemKey = itemKey;
+          syncCardSelection(itemKey);
+          renderPendingDetail(found, ownerProjectId, ownerLang);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (activeTab === "health") {
+      if (currentListKeys.includes(itemKey)) {
+        let found = null;
+        if (itemKey === "selfcheck") found = { key: "selfcheck", kind: "selfcheck", data: data.selfcheck };
+        else if (itemKey === "serverConfig") found = { key: "serverConfig", kind: "serverConfig", data: Boolean(data.serverConfig) };
+        else if (itemKey === "revoke") found = { key: "revoke", kind: "revoke", data: null };
+        else if (itemKey.startsWith("host:")) {
+          const h = (data.hosts || []).find((x) => "host:" + x.host === itemKey);
+          if (h) found = { key: itemKey, kind: "host", data: h };
+        }
+        if (found) {
+          selectedItemKey = itemKey;
+          const card = syncCardSelection(itemKey);
+          if (card && typeof card.closest === "function") {
+            const det = card.closest("details.collapsible");
+            if (det) det.open = true;
+          }
+          renderHealthDetail(found, data, ownerProjectId, ownerLang);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    return false;
+  }
+
   async function applyRouteFromHash() {
     const parsed = parseHash(location.hash);
     if (!parsed) return false;
@@ -3317,6 +3554,13 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       return true;
     }
     if (parsed.mode === "settings") {
+      if (viewMode === "settings") {
+        if (parsed.projectId && hasProj(parsed.projectId)) {
+          activeProjectId = parsed.projectId;
+        }
+        renderSettingsView(true);
+        return true;
+      }
       enterSettings(parsed.projectId, true);
       return true;
     }
@@ -3327,6 +3571,31 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
       }
       if (hasProj(parsed.projectId)) {
         const nextTab = parsed.tab || settings.homePage || "records";
+        if (
+          viewMode === "project" &&
+          activeProjectId === parsed.projectId &&
+          activeTab === nextTab &&
+          hasMatchingTabData(nextTab)
+        ) {
+          if (selectItemInCurrentTab(parsed.itemKey || null)) {
+            syncHash(true);
+            return true;
+          }
+          if (nextTab === "notes") {
+            selectedTag = "";
+            searchQuery = "";
+          } else if (nextTab === "records") {
+            selectedVia = "";
+          }
+          selectedItemKey = parsed.itemKey || null;
+          syncHash(true);
+          await reloadProjectView({ preserveSelection: false });
+          return true;
+        }
+        if (viewMode === "project" && activeProjectId === parsed.projectId && activeTab !== nextTab) {
+          await switchTab(nextTab, { selectedKey: parsed.itemKey || null, replaceHash: true });
+          return true;
+        }
         await openProject(parsed.projectId, false, nextTab, true, parsed.itemKey || null);
         return true;
       }
@@ -3335,7 +3604,17 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
   }
 
   async function refreshCurrentView(isAuto) {
-    if (isAuto && viewMode === "settings") return;
+    if (viewMode === "settings") {
+      if (isAuto) return;
+      if (hasUnsavedSettingsChanges()) {
+        settingsFetchSeq += 1;
+        settingsRefreshBlocked = true;
+        updateSettingsRefreshNotice();
+        return;
+      }
+      settingsRefreshBlocked = false;
+      updateSettingsRefreshNotice();
+    }
     lastAutoRefreshAt = Date.now();
     const scrollState = captureScrollState();
 
@@ -3388,6 +3667,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
         if (setSeq !== settingsFetchSeq) return;
         if (saveSeqAtSend !== settingsSaveSeq) return;
         if (viewMode !== "settings") return;
+        if (hasUnsavedSettingsChanges()) return;
         const incoming = cloneSettings(res || settings);
         const keepLang = langPutSeq !== langSeqAtSend || langPutInFlight > 0 || langLocalOnly || agentReadOnly;
         const keepTheme = themePutSeq !== themeSeqAtSend || themePutInFlight > 0 || themeLocalOnly || agentReadOnly;
@@ -3403,7 +3683,7 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
         renderSettingsView(true);
       }).catch((err) => {
         if (setSeq !== settingsFetchSeq) return;
-        if (viewMode === "settings") {
+        if (viewMode === "settings" && !hasUnsavedSettingsChanges()) {
           $("list").replaceChildren(el("div", "card bad", t("loadError") + ": " + String(err && err.message ? err.message : err)));
         }
       });
@@ -3435,11 +3715,16 @@ pre{padding:8px 10px;margin:6px 0;white-space:pre-wrap;word-break:normal;overflo
     scheduleAutoRefresh();
   });
 
-  window.addEventListener("hashchange", () => {
-    if (suppressHashChange) return;
+  function handleExternalHashNavigation() {
+    const curHash = location.hash || "";
+    if (curHash === lastSyncedHash) return;
+    lastSyncedHash = curHash;
     userNavigated = true;
     applyRouteFromHash();
-  });
+  }
+
+  window.addEventListener("hashchange", handleExternalHashNavigation);
+  window.addEventListener("popstate", handleExternalHashNavigation);
 
   // Header interactions
   $("brand").onclick = () => {

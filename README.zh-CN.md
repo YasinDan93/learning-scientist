@@ -248,7 +248,7 @@ learning-scientist ui --port 4310 --no-open
 - 仅监听 `127.0.0.1`，打印带随机令牌的本机地址（`http://127.0.0.1:<port>/?t=<token>`），校验 `Host` 请求头并通过 `Content-Security-Policy` 禁止外部资源；前台运行，按 `Ctrl+C` 退出。
 - **严格只读**：打开页面和所有 `GET` 请求不修改笔记库、钩子或 MCP 配置，不写召回回执，不升级旧版笔记库结构（显示为不可用），已撤销授权的项目不返回任何笔记内容。唯一可写文件是 `~/.learning-scientist/ui-settings.json`（经 `PUT /api/settings` 原子写入；在编程代理环境中 `PUT` 返回 `403`；若最终序列化文件超过 64 KiB 则返回 `400` 且原文件不变）。
 - **Windows 限制**：页面中的命令行转义仅面向 POSIX shell。在 Windows（`win32`）上，接口与页面不生成可直接执行的命令串或“复制”按钮（`/api/session` 返回 `copyableCommands: false`，`pending` 与 `command` 返回未转义的参数列表 `args` 且 `commands`/`command` 为 `null`，`health.hosts[].fix` 为 `null`），页面改为分项列出参数供用户在终端里自行填写。
-- **页面视图**：项目列表（当前目录所在项目排第一，显示待确认数量角标）、**召回记录**（最多 200 条，展示当时那一版摘要与省略条数）、**笔记**（服务端跨键名/摘要/全文/条件/标签搜索、单标签筛选、摘要到全文、版本历史、关联与冲突、含改前改后与修改人的纠正记录、来源指针，以及只拼字符串不执行的“记一条”与“纠正这条”命令生成器）、**待确认**（提议支持输入驳回原因实时生成转义后的终端命令、冲突显示条数并可跳转相关笔记）、**健康**（单独显示“记忆服务配置”即 `mcp.json` 状态；已安装工具靠前展示并在异常时给出可复制的 `doctor` 修复命令，未安装工具折叠在“其他支持的接入方式”；`opencode` 按 `opencode.json` 判断 MCP，Claude Code / Codex / AGY 不起子进程查询而显示“未检查”并给出 `claude mcp list` 等查看命令；本地化只读 `doctor`、只读自检、带风险说明的只读“撤销授权”命令生成器以及不含笔记正文的“导出问题报告”），以及独立的**设置**页（界面语言、外观、默认首页、直达上次项目及召回设置）。当前项目、页签与选中项保存在地址栏 `location.hash` 中并配有顶栏“刷新”按钮，刷新、前进后退与多标签页互不干扰。
+- **页面视图**：项目列表（当前目录所在项目排第一，显示待确认数量角标）、**召回记录**（最多 200 条，展示当时那一版摘要与省略条数）、**笔记**（服务端跨键名/摘要/全文/条件/标签搜索、单标签筛选、摘要到全文、版本历史、关联与冲突、含改前改后与修改人的纠正记录、来源指针，以及只拼字符串不执行的“记一条”与“纠正这条”命令生成器）、**待确认**（提议支持输入驳回原因实时生成转义后的终端命令、冲突显示条数并可跳转相关笔记）、**健康**（单独显示“记忆服务配置”即 `mcp.json` 状态；已安装工具靠前展示并在异常时给出可复制的 `doctor` 修复命令，未安装工具折叠在“其他支持的接入方式”；`opencode` 按 `opencode.json` 判断 MCP，Claude Code / Codex / AGY 不起子进程查询而显示“未检查”并给出 `claude mcp list` 等查看命令；本地化只读 `doctor`、只读自检、带风险说明的只读“撤销授权”命令生成器以及不含笔记正文的“导出问题报告”），以及独立的**设置**页（界面语言、外观、默认首页、直达上次项目及召回设置）。页面生成的 `learning-scientist` 命令带当前运行程序的完整路径（不依赖 `PATH`）。当前项目、页签与选中项保存在地址栏 `location.hash` 中并配有顶栏“刷新”按钮，刷新、前进后退与多标签页互不干扰；未提交的表单草稿按项目与修订号隔离，在切语言与刷新后仍会保留。
 - **召回设置（`ui-settings.json`）**：可在设置页或 `ui-settings.json` 中按全局或单项目配置 `recallBudgetBytes`（整数 `2000`–`16000` 或 `null`；**上限只能调小**，实际预算取原本上限与设置值的较小者，各客户端原有上限不变）与 `tagTable`（设为 `false` 时在所有召回路径去掉标签表，`true` 或缺省保持原行为，不会给原本没有的路径加上），以及按项目覆盖 `projects.<id>`（项目覆盖优先于全局，某字段传 `null` 即可回到全局值）。CLI `recall`、MCP `ls_recall` 与三种钩子每次召回时直接读取，无需重启或改动宿主配置；无设置文件、文件损坏或值非法时输出保持不变。
 - **可选显示译文（`display-translations.json`）**：如需在不改动原笔记的前提下于页面中查看译文，可在笔记库目录（`notebook.sqlite` 同级目录）放置可选文件 `display-translations.json`：
 
@@ -307,7 +307,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `workspaces/`：外置 SQLite 笔记本与附属状态文件（`~/.learning-scientist/workspaces/`）
   - `ui-settings.json`：可选的本地页面界面与召回设置（`language`、`theme`、`homePage`、`openLastProject`、`lastProject`、`recallBudgetBytes`、`tagTable`、`projects`）
 
-## 已知限制（v0.6.0）
+## 已知限制（v0.6.1）
 
 - **Linux 钩子尚未用真实工具验证**：Linux 上的宿主钩子目前仅有自动化测试，尚未在真实 Linux 环境下用真实 Claude Code、Codex 或 AGY 验证。
 - **`update` 依赖 npm 主包与平台包均已发布**：`learning-scientist update` 仅在 npm 上同时发布了主包 `learning-scientist` 与对应平台二进制包后方可完成升级。

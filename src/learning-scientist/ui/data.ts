@@ -11,7 +11,8 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { findRegisteredHostCommand } from "../cli/host-config.ts";
 import { knownOwnedHookCommands } from "../cli/install.ts";
 import {
@@ -67,6 +68,7 @@ export interface UiContext {
   readonly now: () => number;
   readonly platform: string;
   readonly copyableCommands: boolean;
+  readonly program: readonly string[];
 }
 
 export interface ProjectSummary {
@@ -313,12 +315,41 @@ function readRawJsonObject(filePath: string, maxBytes = 65_536): Record<string, 
   }
 }
 
+function isBunVirtualFsPath(filePath: string): boolean {
+  return (
+    filePath.startsWith("/$bunfs/") ||
+    filePath.includes("/$bunfs/") ||
+    filePath.includes("\\$bunfs\\") ||
+    filePath.includes("/~BUN/") ||
+    filePath.includes("\\~BUN\\")
+  );
+}
+
+export function resolveDefaultProgram(): readonly string[] {
+  try {
+    const selfFile = fileURLToPath(import.meta.url);
+    if (!isBunVirtualFsPath(selfFile)) {
+      const cliMainPath = resolve(dirname(selfFile), "../cli/main.ts");
+      if (
+        resolve(cliMainPath) !== resolve(process.execPath) &&
+        statSync(cliMainPath).isFile()
+      ) {
+        return [process.execPath, cliMainPath];
+      }
+    }
+  } catch {
+    // Compiled binary or non-file module URL: invoke process.execPath directly.
+  }
+  return [process.execPath];
+}
+
 export function createUiContext(input: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly cwd: string;
   readonly forbiddenRoots?: readonly string[];
   readonly now?: () => number;
   readonly platform?: string;
+  readonly program?: readonly string[];
 }): UiContext {
   const userHome = resolveUserHome(input.env);
   const lsHome = resolveLearningHome(input.env, userHome);
@@ -327,6 +358,10 @@ export function createUiContext(input: {
       ? [...input.forbiddenRoots]
       : [...defaultForbiddenRoots(input.env)];
   const platform = input.platform ?? process.platform;
+  const program =
+    input.program !== undefined && input.program.length > 0
+      ? [...input.program]
+      : [...resolveDefaultProgram()];
   return {
     env: input.env,
     cwd: input.cwd,
@@ -336,6 +371,7 @@ export function createUiContext(input: {
     now: input.now ?? (() => Date.now()),
     platform,
     copyableCommands: platform !== "win32",
+    program,
   };
 }
 
@@ -1139,6 +1175,10 @@ function quoteCliArg(raw: string): string {
   return `'${raw.split("'").join("'\\''")}'`;
 }
 
+function formatProgramPrefix(program: readonly string[]): string {
+  return program.map((part) => quoteCliArg(part)).join(" ");
+}
+
 function collectPendingConflicts(
   repo: SqliteScientistRepository,
   projectNamespace: string,
@@ -1235,6 +1275,7 @@ export function getProjectPending(
     );
 
     const principal = opened.grant.principal || "owner";
+    const programPrefix = formatProgramPrefix(ctx.program);
     const qWs = quoteCliArg(project.path);
     const qPrincipal = quoteCliArg(principal);
     const hasCustomReason =
@@ -1277,8 +1318,8 @@ export function getProjectPending(
         createdAt: new Date(rev.createdAt).toISOString(),
         commands: ctx.copyableCommands
           ? {
-              confirm: `learning-scientist proposals confirm --workspace ${qWs} --principal ${qPrincipal} --id ${qId} --apply`,
-              reject: `learning-scientist proposals reject --workspace ${qWs} --principal ${qPrincipal} --id ${qId} --reason ${rejectReasonArg} --apply`,
+              confirm: `${programPrefix} proposals confirm --workspace ${qWs} --principal ${qPrincipal} --id ${qId} --apply`,
+              reject: `${programPrefix} proposals reject --workspace ${qWs} --principal ${qPrincipal} --id ${qId} --reason ${rejectReasonArg} --apply`,
             }
           : null,
         args: {
@@ -1592,6 +1633,7 @@ export function getProjectHealth(
   const claudeRules = hasRulesBlock(project.path, "CLAUDE.md");
   const agentsRules = hasRulesBlock(project.path, "AGENTS.md");
   const opencodeMcp = hasOpencodeMcpEntry(project.path);
+  const programPrefix = formatProgramPrefix(ctx.program);
   const qWs = quoteCliArg(project.path);
 
   const buildHookHostHealth = (
@@ -1610,7 +1652,7 @@ export function getProjectHealth(
       lastDelivery: lastDeliveryByVia.get(host) ?? null,
       fix:
         ctx.copyableCommands && installed && !healthy
-          ? `learning-scientist doctor --host ${host} --workspace ${qWs}`
+          ? `${programPrefix} doctor --host ${host} --workspace ${qWs}`
           : null,
       recentRefusals: readRecentHookRefusals(ctx.lsHome, host, project.id),
     };
@@ -1629,7 +1671,7 @@ export function getProjectHealth(
       lastDelivery: lastDeliveryByVia.get("mcp") ?? null,
       fix:
         ctx.copyableCommands && opencodeMcp && !inMcpConfig
-          ? `learning-scientist install --host mcp --workspace ${qWs} --apply`
+          ? `${programPrefix} install --host mcp --workspace ${qWs} --apply`
           : null,
     },
   ];
@@ -1718,6 +1760,7 @@ export function buildProjectCommand(
   }
 
   const principal = resolveProjectPrincipalReadOnly(ctx, project);
+  const quotedProgram = ctx.program.map((part) => quoteCliArg(part));
   const qWs = quoteCliArg(project.path);
   const qPrincipal = quoteCliArg(principal);
 
@@ -1744,7 +1787,7 @@ export function buildProjectCommand(
       summary,
     ];
     const parts: string[] = [
-      "learning-scientist",
+      ...quotedProgram,
       "remember",
       "--workspace",
       qWs,
@@ -1797,7 +1840,7 @@ export function buildProjectCommand(
       "--apply",
     ];
     const parts: string[] = [
-      "learning-scientist",
+      ...quotedProgram,
       "review",
       "correct",
       "--workspace",
@@ -1826,7 +1869,7 @@ export function buildProjectCommand(
     "--apply",
   ];
   const parts: string[] = [
-    "learning-scientist",
+    ...quotedProgram,
     "revoke",
     "--workspace",
     qWs,

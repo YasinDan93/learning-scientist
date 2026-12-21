@@ -1,7 +1,7 @@
 // r11 O1 unified learning-scientist CLI entry point (Spec §1 C-1..C-5, §7 B-2).
 // Purely erasable TypeScript (Node & Bun compatible). Zero regex literals. Zero domain vocabulary.
 
-import { readFileSync, readSync } from "node:fs";
+import { readFileSync, readSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runAgyHookEntry } from "../host/agy/hook-entry.ts";
@@ -54,7 +54,7 @@ import {
 } from "./trim.ts";
 import { runUiCliForeground } from "../ui/server.ts";
 
-export const LEARNING_SCIENTIST_VERSION = "0.6.0";
+export const LEARNING_SCIENTIST_VERSION = "0.6.1";
 
 export interface LearningScientistCliInput {
   readonly argv: readonly string[];
@@ -793,6 +793,28 @@ function readTerminalConfirmationLine(prompt: string): string | null {
   }
 }
 
+function resolveCliProgram(): readonly string[] {
+  try {
+    const selfFile = fileURLToPath(import.meta.url);
+    const isVirtual =
+      selfFile.startsWith("/$bunfs/") ||
+      selfFile.includes("/$bunfs/") ||
+      selfFile.includes("\\$bunfs\\") ||
+      selfFile.includes("/~BUN/") ||
+      selfFile.includes("\\~BUN\\");
+    if (
+      !isVirtual &&
+      resolve(selfFile) !== resolve(process.execPath) &&
+      statSync(selfFile).isFile()
+    ) {
+      return [process.execPath, selfFile];
+    }
+  } catch {
+    // Compiled binary or non-file module URL: invoke process.execPath directly.
+  }
+  return [process.execPath];
+}
+
 function runMainProcess(): void {
   const argv = process.argv.slice(2);
   if (argv[0] === "ui") {
@@ -801,6 +823,7 @@ function runMainProcess(): void {
       env: process.env,
       cwd: process.cwd(),
       usageText: USAGE_TEXT,
+      program: resolveCliProgram(),
     }).then((code) => {
       process.exitCode = code;
     });
