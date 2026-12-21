@@ -244,8 +244,8 @@ describe("0.4.1 receipts match what was shown", () => {
   }
 
   test("9. version", () => {
-    expect(SERVER_VERSION).toBe("0.7.1");
-    expect(LEARNING_SCIENTIST_VERSION).toBe("0.7.1");
+    expect(SERVER_VERSION).toBe("0.8.0");
+    expect(LEARNING_SCIENTIST_VERSION).toBe("0.8.0");
   });
 });
 

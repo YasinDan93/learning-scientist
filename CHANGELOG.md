@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 - 2026-12-22
+
+### Changed
+
+- The npm package ships a pure JavaScript bundle for macOS/Linux (Node.js >= 22.18); only `learning-scientist-windows-x64` remains as a platform package. `self-install` writes a launcher at the unchanged stable path.
+
+### Fixed
+
+- `proposals confirm` keeps the proposal's `detail`.
+
 ## 0.7.1 - 2026-12-22
 
 ### Added

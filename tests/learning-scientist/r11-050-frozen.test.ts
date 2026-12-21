@@ -178,23 +178,6 @@ describe.if(posix)("0.5.0 round 12: only a working program of this version is pu
     }
   }, 90_000);
 
-  test("49. the launcher refuses a platform package of another version", () => {
-    const base = realpathSync(mkdtempSync(join(tmpdir(), "r050l-")));
-    dirs.push(base);
-    const node = Bun.which("node") ?? process.execPath;
-    const here = `learning-scientist-${process.platform}-${process.arch}`;
-    cpSync(join(NPM, "learning-scientist"), join(base, "node_modules", "learning-scientist"), { recursive: true });
-    const pkg = join(base, "node_modules", here);
-    mkdirSync(join(pkg, "bin"), { recursive: true });
-    script(join(pkg, "bin", "learning-scientist"), "#!/bin/sh\necho ran\n");
-    const run = () => spawnSync(node, [join(base, "node_modules", "learning-scientist", "bin", "learning-scientist.cjs")], { encoding: "utf8" });
-    for (const [version, fine] of [[LEARNING_SCIENTIST_VERSION, true], ["0.4.1", false]] as const) {
-      writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: here, version }));
-      const r = run();
-      expect(r.status === 0).toBe(fine);
-      expect(r.stdout.includes("ran")).toBe(fine);
-    }
-  });
 });
 
 describe.if(posix)("0.5.0 install never damages what is already there", () => {
@@ -316,40 +299,6 @@ describe.if(posix)("0.5.0 update only reports success it can check", () => {
 });
 
 describe("0.5.0 npm packages", () => {
-  const platforms = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "windows-x64"];
-  const node = Bun.which("node") ?? process.execPath;
-  const json = (p: string) => JSON.parse(readFileSync(p, "utf8"));
-
-  test("14. five platform packages and a launcher, no install scripts", () => {
-    const base = realpathSync(mkdtempSync(join(tmpdir(), "r050p-")));
-    dirs.push(base);
-    const bins = join(base, "bins"), out = join(base, "out");
-    mkdirSync(bins);
-    for (const p of platforms) script(join(bins, `learning-scientist-${LEARNING_SCIENTIST_VERSION}-${p}${p.startsWith("windows") ? ".exe" : ""}`), `#!/bin/sh\necho "${p} $*"\nexit 7\n`);
-    const built = spawnSync(node, [join(NPM, "build-packages.mjs"), "--binaries", bins, "--out", out], { encoding: "utf8" });
-    expect(built.status).toBe(0);
-    const main = json(join(out, "learning-scientist", "package.json"));
-    expect(main.version).toBe(LEARNING_SCIENTIST_VERSION);
-    expect(main.scripts).toBeUndefined();
-    expect(main.optionalDependencies).toEqual(Object.fromEntries(platforms.map((p) => [`learning-scientist-${p}`, LEARNING_SCIENTIST_VERSION])));
-    for (const p of platforms) {
-      const pkg = json(join(out, `learning-scientist-${p}`, "package.json"));
-      const [os, cpu] = p.split("-") as [string, string];
-      expect(pkg.version).toBe(LEARNING_SCIENTIST_VERSION);
-      expect(pkg.scripts).toBeUndefined();
-      expect(pkg.os).toEqual([os === "windows" ? "win32" : os]);
-      expect(pkg.cpu).toEqual([cpu]);
-      expect(existsSync(join(out, `learning-scientist-${p}`, "bin", os === "windows" ? "learning-scientist.exe" : "learning-scientist"))).toBe(true);
-    }
-    if (!posix) return;
-    const mods = join(out, "learning-scientist", "node_modules");
-    mkdirSync(mods, { recursive: true });
-    const here = `learning-scientist-${process.platform}-${process.arch}`;
-    spawnSync("cp", ["-R", join(out, here), join(mods, here)]);
-    const run = spawnSync(node, [join(out, "learning-scientist", "bin", "learning-scientist.cjs"), "a b", "--flag"], { encoding: "utf8" });
-    expect(run.status).toBe(7);
-    expect(run.stdout.trim()).toBe(`${process.platform}-${process.arch} a b --flag`);
-  });
 
   test("15. the release workflow does not publish to npm", () => {
     const wf = readFileSync(pick("docs/learning-scientist/oss/root/.github/workflows/release.yml", ".github/workflows/release.yml"), "utf8");
@@ -358,7 +307,7 @@ describe("0.5.0 npm packages", () => {
   });
 
   test("16. version", () => {
-    expect(LEARNING_SCIENTIST_VERSION).toBe("0.7.1");
-    expect(SERVER_VERSION).toBe("0.7.1");
+    expect(LEARNING_SCIENTIST_VERSION).toBe("0.8.0");
+    expect(SERVER_VERSION).toBe("0.8.0");
   });
 });

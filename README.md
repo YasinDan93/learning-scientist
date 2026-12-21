@@ -56,19 +56,19 @@ learning-scientist --version
 
 ```sh
 npm install -g learning-scientist
-learning-scientist self-install   # copy binary to ~/.learning-scientist/bin/learning-scientist
+learning-scientist self-install   # install to ~/.learning-scientist/bin/learning-scientist
 learning-scientist update         # upgrade later
 ```
 
-- `npm install -g learning-scientist` installs a small Node launcher and the prebuilt binary for your platform via `optionalDependencies` (no npm lifecycle/install scripts).
-- `learning-scientist self-install` (run in your own interactive terminal) atomically places the executable at `~/.learning-scientist/bin/learning-scientist` (Windows: `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`).
+- **Node.js requirement (macOS / Linux npm install)**: `npm install -g learning-scientist` ships a pure JS bundle with zero dependencies and no npm lifecycle/install scripts; it requires **Node.js `>= 22.18`** on macOS and Linux. If you do not have Node.js `>= 22.18` (or prefer not to install Node), download the standalone binary from **GitHub Releases** below (standalone binaries continue to be published for all platforms). On Windows, npm installs the `learning-scientist-windows-x64` binary via `optionalDependencies`.
+- `learning-scientist self-install` (run in your own interactive terminal) atomically places `~/.learning-scientist/bin/cli.mjs` and the `~/.learning-scientist/bin/learning-scientist` launcher on macOS/Linux (Windows: `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`). Standalone binaries continue to copy themselves directly to `~/.learning-scientist/bin/learning-scientist`.
 - **Next steps after `self-install`**: follow Option A (MCP-only) or Option B (host hooks) below and pass `--bin ~/.learning-scientist/bin/learning-scientist` (Windows: `--bin %USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`) to `learning-scientist install`, then configure your host's MCP server registration and copy `templates/mcp/rules.md` into your client/project rules manually (same as 0.4.1).
-- `learning-scientist update` asks for confirmation, runs `npm install -g learning-scientist@latest`, and atomically replaces `~/.learning-scientist/bin/learning-scientist` (`self-install`). Existing hook and host configs stay byte-for-byte unchanged, so tools do not need to be re-installed or re-trusted. `update` relies on both the main `learning-scientist` package and the platform binary packages being published on npm.
-- **Linux notes**: install Node, npm, and your coding tools inside the same Linux environment, and keep projects and notebooks on Linux's native filesystem rather than shared folders or `/mnt/c` (SQLite WAL is unreliable on cross-OS mounts). Linux hooks have not yet been verified with real tools (automated tests only so far).
+- `learning-scientist update` asks for confirmation, runs `npm install -g learning-scientist@latest`, and atomically updates `~/.learning-scientist/bin/learning-scientist` (`self-install`). Existing hook, plugin, and MCP configs stay byte-for-byte unchanged, so tools do not need to be re-installed or re-trusted (including when upgrading from 0.7.x). On Windows, `update` also relies on `learning-scientist-windows-x64` being published on npm.
+- **Linux notes**: install Node (`>= 22.18`), npm, and your coding tools inside the same Linux environment, and keep projects and notebooks on Linux's native filesystem rather than shared folders or `/mnt/c` (SQLite WAL is unreliable on cross-OS mounts). Linux hooks have not yet been verified with real tools (automated tests only so far).
 
-### Standalone Binary or From Source
+### Standalone Binary (GitHub Releases, No Node Required) or From Source
 
-1. Download the standalone binary for your platform (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, or `windows-x64`) and place it at:
+1. If you do not have Node.js `>= 22.18` or prefer a standalone executable, download the GitHub Releases binary for your platform (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, or `windows-x64`) and place it at:
    - POSIX: `~/.learning-scientist/bin/learning-scientist` (`chmod +x`)
    - Windows: `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`
    - Or run `<downloaded-binary> self-install` to place it there atomically.
@@ -299,17 +299,17 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 ```
 
 - **Data locations** (under `~/.learning-scientist`, or `$LEARNING_SCIENTIST_HOME` when set):
-  - `bin/`: stable copy of the `learning-scientist` binary placed by `self-install`
+  - `bin/`: stable `learning-scientist` launcher + `cli.mjs` (npm JS install on macOS/Linux) or standalone binary placed by `self-install`
   - `config/`: per-workspace hook configs and `mcp.json`
   - `logs/`: minimal JSONL hook and CLI audit logs (no prompt, command, output, or note bodies)
   - `state/`: per-conversation AGY cursor and fingerprint files
   - `workspaces/`: external SQLite notebooks and sidecars (`~/.learning-scientist/workspaces/`)
   - `ui-settings.json`: optional UI preferences and recall settings (`language`, `theme`, `homePage`, `openLastProject`, `lastProject`, `noteLanguages`, `recallBudgetBytes`, `tagTable`, `projects`)
 
-## Known Limitations (v0.7.1)
+## Known Limitations (v0.8.0)
 
 - **Linux hooks not yet verified with real tools**: Linux hook integration is covered by automated tests, not yet verified against real Claude Code, Codex, or AGY installations on Linux.
-- **`update` requires npm packages to be published**: `learning-scientist update` depends on both the main `learning-scientist` package and the platform binary packages being published on npm.
+- **`update` requires npm packages to be published**: `learning-scientist update` depends on `learning-scientist` (and `learning-scientist-windows-x64` on Windows) being published on npm.
 
 - **Transient lock-wait errors under concurrent writes**: if another process holds the notebook write lock for more than about 1.6 seconds, a concurrent call may return `storage_unavailable` or `busy_exhausted`; the notebook is intact and retrying the call succeeds.
 

@@ -17,6 +17,11 @@ import {
   writeSync,
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import {
+  ENTRY_TRUST_HEADER_PREFIX,
+  MEMORY_ENTRY_META_PREFIX,
+  parseMemoryEntryMeta,
+} from "../core/entry-taxonomy.ts";
 import { defaultForbiddenRoots } from "../host/codex/trusted-paths.ts";
 import { createTrustedHostCapabilities } from "../host/trusted-intake.ts";
 import {
@@ -156,6 +161,11 @@ interface CliAuditRecord {
 
 const DEFAULT_CONDITIONS = "Within this project.";
 const CONFIRM_SUFFIX = 'Type "yes" to continue: ';
+const MAX_PROPOSAL_DETAIL_CHARS = 4096;
+const FORBIDDEN_PROPOSAL_DETAIL_MARKERS: readonly string[] = Object.freeze([
+  MEMORY_ENTRY_META_PREFIX,
+  ENTRY_TRUST_HEADER_PREFIX,
+]);
 
 // ---- G-2 & G-4 text validation and terminal-safe JSON escaping --------------------------------
 
@@ -274,6 +284,52 @@ export function validateTrimmedText(raw: string, maxLen: number): string | null 
     return null;
   }
   return raw;
+}
+
+function extractProposalDetailBody(rawDetail: string): string {
+  const lastNewline = rawDetail.lastIndexOf("\n");
+  if (lastNewline === -1) {
+    if (
+      rawDetail.startsWith(MEMORY_ENTRY_META_PREFIX) &&
+      parseMemoryEntryMeta(rawDetail).kind === "valid"
+    ) {
+      return "";
+    }
+    return rawDetail;
+  }
+  const lastLine = rawDetail.slice(lastNewline + 1);
+  if (
+    lastLine.startsWith(MEMORY_ENTRY_META_PREFIX) &&
+    parseMemoryEntryMeta(lastLine).kind === "valid"
+  ) {
+    return rawDetail.slice(0, lastNewline);
+  }
+  return rawDetail;
+}
+
+function validateProposalDetail(raw: string): string | null {
+  if (typeof raw !== "string" || raw.length < 1 || raw.length > MAX_PROPOSAL_DETAIL_CHARS) {
+    return null;
+  }
+  for (let i = 0; i < FORBIDDEN_PROPOSAL_DETAIL_MARKERS.length; i += 1) {
+    if (raw.includes(FORBIDDEN_PROPOSAL_DETAIL_MARKERS[i]!)) {
+      return null;
+    }
+  }
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      if (code === 0x0a || code === 0x09) {
+        continue;
+      }
+      return null;
+    }
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  return trimmed;
 }
 
 export function validateTags(raw: string | undefined): readonly string[] | null {
@@ -529,6 +585,7 @@ export function runConfirmationGate(input: {
 function collectOpenProposals(
   projectNamespace: string,
   repo: SqliteScientistRepository,
+  detailMap?: Map<string, string>,
 ): OpenProposalView[] {
   const revIds = repo.listAllRevisionIds();
   const raw: Array<OpenProposalView & { readonly createdAtMs: number }> = [];
@@ -544,6 +601,12 @@ function collectOpenProposals(
     const lc = repo.getLifecycle(rev.revisionId);
     if (lc !== null && lc.retentionState !== "active") {
       continue;
+    }
+    if (detailMap !== undefined) {
+      const body = extractProposalDetailBody(rev.effectiveContent.detail);
+      if (body.length > 0 && body !== rev.effectiveContent.summary) {
+        detailMap.set(rev.revisionId, body);
+      }
     }
     raw.push({
       revisionId: rev.revisionId,
@@ -572,7 +635,12 @@ function collectOpenProposals(
 // ---- G-3 workspace status helper --------------------------------------------------------------
 
 type WorkspaceStatusCheckResult =
-  | { readonly ok: true; readonly status: "ok" | "blank"; readonly openProposals?: readonly OpenProposalView[] }
+  | {
+      readonly ok: true;
+      readonly status: "ok" | "blank";
+      readonly openProposals?: readonly OpenProposalView[];
+      readonly openProposalDetails?: ReadonlyMap<string, string>;
+    }
   | { readonly ok: false; readonly error: string };
 
 function mapUnavailableReason(reason: string): string {
@@ -621,10 +689,19 @@ function inspectWorkspaceForWrite(input: {
     if (opened.grant.principal !== input.principal) {
       return { ok: false, error: "principal_mismatch" };
     }
-    const openProposals = input.collectProposals
-      ? collectOpenProposals(opened.projectNamespace, opened.repo)
-      : undefined;
-    return { ok: true, status: "ok", ...(openProposals !== undefined ? { openProposals } : {}) };
+    let openProposals: readonly OpenProposalView[] | undefined;
+    let openProposalDetails: ReadonlyMap<string, string> | undefined;
+    if (input.collectProposals) {
+      const detailMap = new Map<string, string>();
+      openProposals = collectOpenProposals(opened.projectNamespace, opened.repo, detailMap);
+      openProposalDetails = detailMap;
+    }
+    return {
+      ok: true,
+      status: "ok",
+      ...(openProposals !== undefined ? { openProposals } : {}),
+      ...(openProposalDetails !== undefined ? { openProposalDetails } : {}),
+    };
   } catch {
     return { ok: false, error: "storage_unavailable" };
   } finally {
@@ -1120,6 +1197,17 @@ export function runProposalsConfirmCommand(input: ProposalsConfirmCommandInput):
       return rejectResult("proposals.confirm", "summary_invalid");
     }
 
+    // Re-validate proposal detail against proposal intake rules when present.
+    const rawDetail = wsCheck.openProposalDetails?.get(proposal.revisionId);
+    let effectiveDetail: string | undefined;
+    if (rawDetail !== undefined) {
+      const validatedDetail = validateProposalDetail(rawDetail);
+      if (validatedDetail === null) {
+        return rejectResult("proposals.confirm", "detail_invalid");
+      }
+      effectiveDetail = validatedDetail;
+    }
+
     const plan = {
       action: "proposals.confirm" as const,
       applied: false,
@@ -1130,6 +1218,7 @@ export function runProposalsConfirmCommand(input: ProposalsConfirmCommandInput):
         claimKey: proposal.claimKey,
         summary: effectiveSummary,
         conditions,
+        ...(effectiveDetail !== undefined ? { detail: effectiveDetail } : {}),
         tags: proposal.tags,
       },
     };
@@ -1138,14 +1227,18 @@ export function runProposalsConfirmCommand(input: ProposalsConfirmCommandInput):
       return { exitCode: 0, stdout: formatJsonStdout(plan), stderr: "" };
     }
 
-    const prompt = buildConfirmationPrompt("proposals.confirm", [
+    const promptFields: Array<readonly [string, unknown]> = [
       ["workspace", realWs],
       ["principal", principal],
       ["proposal", proposal.revisionId],
       ["key", proposal.claimKey],
       ["summary", effectiveSummary],
       ["conditions", conditions],
-    ]);
+    ];
+    if (effectiveDetail !== undefined) {
+      promptFields.push(["detail", effectiveDetail]);
+    }
+    const prompt = buildConfirmationPrompt("proposals.confirm", promptFields);
     const gate = runConfirmationGate({
       action: "proposals.confirm",
       env: input.env,
@@ -1176,6 +1269,7 @@ export function runProposalsConfirmCommand(input: ProposalsConfirmCommandInput):
         claimKey: proposal.claimKey,
         summary: effectiveSummary,
         conditions,
+        ...(effectiveDetail !== undefined ? { detail: effectiveDetail } : {}),
         tags: proposal.tags,
       });
       if (!res.accepted) {

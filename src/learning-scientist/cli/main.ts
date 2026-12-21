@@ -1,8 +1,8 @@
 // r11 O1 unified learning-scientist CLI entry point (Spec §1 C-1..C-5, §7 B-2).
 // Purely erasable TypeScript (Node & Bun compatible). Zero regex literals. Zero domain vocabulary.
 
-import { readFileSync, readSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { lstatSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runAgyHookEntry } from "../host/agy/hook-entry.ts";
 import {
@@ -33,7 +33,12 @@ import {
   runRevokeCommand,
   type ConfirmFn,
 } from "./memory.ts";
-import { isSupportedHost, type SupportedHost } from "./paths.ts";
+import {
+  isSupportedHost,
+  resolveLearningHome,
+  resolveUserHome,
+  type SupportedHost,
+} from "./paths.ts";
 import { runRecallCommand } from "./recall.ts";
 import {
   runReviewConfirmCommand,
@@ -55,7 +60,7 @@ import {
 } from "./trim.ts";
 import { runUiCliForeground } from "../ui/server.ts";
 
-export const LEARNING_SCIENTIST_VERSION = "0.7.1";
+export const LEARNING_SCIENTIST_VERSION = "0.8.0";
 
 export interface LearningScientistCliInput {
   readonly argv: readonly string[];
@@ -827,6 +832,19 @@ function readTerminalConfirmationLine(prompt: string): string | null {
   }
 }
 
+function pathsMatchRealOrResolved(a: string, b: string): boolean {
+  const ra = resolve(a);
+  const rb = resolve(b);
+  if (ra === rb) {
+    return true;
+  }
+  try {
+    return realpathSync(ra) === realpathSync(rb);
+  } catch {
+    return false;
+  }
+}
+
 function resolveCliProgram(): readonly string[] {
   try {
     const selfFile = fileURLToPath(import.meta.url);
@@ -841,6 +859,39 @@ function resolveCliProgram(): readonly string[] {
       resolve(selfFile) !== resolve(process.execPath) &&
       statSync(selfFile).isFile()
     ) {
+      if (process.platform !== "win32") {
+        const userHome = resolveUserHome(process.env);
+        const lsHome = resolveLearningHome(process.env, userHome);
+        if (lsHome.length > 0) {
+          const installedJs = join(lsHome, "bin", "cli.mjs");
+          const stableLauncher = join(lsHome, "bin", "learning-scientist");
+          if (pathsMatchRealOrResolved(selfFile, installedJs)) {
+            try {
+              const st = lstatSync(stableLauncher);
+              if (!st.isSymbolicLink() && st.isFile()) {
+                return [stableLauncher];
+              }
+            } catch {
+              // Fall back below if the stable launcher is absent.
+            }
+          }
+        }
+        const selfDir = dirname(selfFile);
+        if (basename(selfFile) === "cli.mjs" && basename(selfDir) === "bin") {
+          const siblingLauncher = join(selfDir, "learning-scientist");
+          try {
+            const st = lstatSync(siblingLauncher);
+            if (!st.isSymbolicLink() && st.isFile()) {
+              const head = readFileSync(siblingLauncher, "utf8");
+              if (head.startsWith("#!/bin/sh\n# learning-scientist launcher\n")) {
+                return [siblingLauncher];
+              }
+            }
+          } catch {
+            // Fall back below if sibling launcher is unreadable.
+          }
+        }
+      }
       return [process.execPath, selfFile];
     }
   } catch {
@@ -849,7 +900,7 @@ function resolveCliProgram(): readonly string[] {
   return [process.execPath];
 }
 
-function runMainProcess(): void {
+export function runMainProcess(): void {
   const argv = process.argv.slice(2);
   if (argv[0] === "ui") {
     void runUiCliForeground({

@@ -56,19 +56,19 @@ learning-scientist --version
 
 ```sh
 npm install -g learning-scientist
-learning-scientist self-install   # 将程序复制到 ~/.learning-scientist/bin/learning-scientist
+learning-scientist self-install   # 安装到 ~/.learning-scientist/bin/learning-scientist
 learning-scientist update         # 以后升级
 ```
 
-- `npm install -g learning-scientist` 安装一个轻量 Node 启动脚本，并通过 `optionalDependencies` 按系统安装对应平台二进制（不含任何 npm 安装脚本）。
-- `learning-scientist self-install`（需在你自己的交互式终端运行）将可执行文件原子复制到固定位置 `~/.learning-scientist/bin/learning-scientist`（Windows 为 `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`）。
+- **Node.js 要求（macOS / Linux 的 npm 安装）**：`npm install -g learning-scientist` 在 macOS/Linux 上为纯 JS 分发（零依赖、不含任何 npm 安装脚本），需要 **Node.js `>= 22.18`**。如果本机没有 Node.js（或版本低于 22.18），请改用下方 **GitHub Releases** 发布的单文件二进制（各平台单文件二进制照旧发布）。Windows 上则通过 `optionalDependencies` 安装 `learning-scientist-windows-x64` 二进制包。
+- `learning-scientist self-install`（需在你自己的交互式终端运行）在 macOS/Linux 上从 npm 安装时，会原子写入 `~/.learning-scientist/bin/cli.mjs` 与固定位置启动脚本 `~/.learning-scientist/bin/learning-scientist`（Windows 为 `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`）；单文件二进制仍直接原子复制到固定位置。
 - **接入步骤**：完成 `self-install` 后，按下方“方式一（仅 MCP 模式）”或“方式二（宿主钩子）”执行既有 `learning-scientist install` 命令并指定 `--bin ~/.learning-scientist/bin/learning-scientist`（Windows 为 `--bin %USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`）；MCP 服务登记与规则文本（`templates/mcp/` 与 `templates/mcp/rules.md`）沿用 0.4.1 的手动方式配置。
-- `learning-scientist update` 经确认后执行 `npm install -g learning-scientist@latest`，再由新版本执行 `self-install` 原子替换 `~/.learning-scientist/bin/learning-scientist`；升级前后所有钩子与宿主配置逐字节不变，无需重装或重新信任。`update` 依赖 npm 上主包 `learning-scientist` 与对应平台二进制包均已发布。
-- **Linux 说明**：请将 Node、npm 与所用编程工具安装在同一个 Linux 环境中，并将项目和笔记本放在 Linux 原生文件系统，不要放在共享文件夹或 `/mnt/c`（SQLite WAL 在跨系统挂载上不可靠）。Linux 钩子目前仅有自动化测试，尚未用真实工具验证。
+- `learning-scientist update` 经确认后执行 `npm install -g learning-scientist@latest`，再由新版本执行 `self-install` 原子替换 `~/.learning-scientist/bin/learning-scientist`；升级前后所有钩子、插件与 MCP 配置逐字节不变，无需重装或重新信任（从 0.7.x 升级同样如此）。Windows 上的 `update` 同时依赖 npm 上已发布 `learning-scientist-windows-x64`。
+- **Linux 说明**：请将 Node（`>= 22.18`）、npm 与所用编程工具安装在同一个 Linux 环境中，并将项目和笔记本放在 Linux 原生文件系统，不要放在共享文件夹或 `/mnt/c`（SQLite WAL 在跨系统挂载上不可靠）。Linux 钩子目前仅有自动化测试，尚未用真实工具验证。
 
-### 单文件二进制或从源码运行
+### 单文件二进制（GitHub Releases，无需 Node）或从源码运行
 
-1. 下载对应平台的单文件二进制（`darwin-arm64`、`darwin-x64`、`linux-x64`、`linux-arm64` 或 `windows-x64`），放到：
+1. 无 Node.js `>= 22.18` 或更偏好独立可执行文件时，从 GitHub Releases 下载对应平台的单文件二进制（`darwin-arm64`、`darwin-x64`、`linux-x64`、`linux-arm64` 或 `windows-x64`），放到：
    - macOS / Linux：`~/.learning-scientist/bin/learning-scientist`（赋予可执行权限 `chmod +x`）
    - Windows：`%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`
    - 也可运行 `<下载的二进制> self-install` 原子复制到上述固定位置。
@@ -301,17 +301,17 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 ```
 
 - **数据存放位置**（默认位于 `~/.learning-scientist`，设置 `LEARNING_SCIENTIST_HOME` 时取该路径）：
-  - `bin/`：由 `self-install` 放置的固定位置可执行文件
+  - `bin/`：由 `self-install` 放置的固定位置启动脚本与 `cli.mjs`（macOS/Linux npm JS 安装）或单文件可执行程序
   - `config/`：各工作区钩子配置与 `mcp.json`
   - `logs/`：最小钩子与 CLI 审计日志（不含提示词、命令、输出和笔记正文）
   - `state/`：AGY 会话游标与指纹状态
   - `workspaces/`：外置 SQLite 笔记本与附属状态文件（`~/.learning-scientist/workspaces/`）
   - `ui-settings.json`：可选的本地页面界面与召回设置（`language`、`theme`、`homePage`、`openLastProject`、`lastProject`、`noteLanguages`、`recallBudgetBytes`、`tagTable`、`projects`）
 
-## 已知限制（v0.7.1）
+## 已知限制（v0.8.0）
 
 - **Linux 钩子尚未用真实工具验证**：Linux 上的宿主钩子目前仅有自动化测试，尚未在真实 Linux 环境下用真实 Claude Code、Codex 或 AGY 验证。
-- **`update` 依赖 npm 主包与平台包均已发布**：`learning-scientist update` 仅在 npm 上同时发布了主包 `learning-scientist` 与对应平台二进制包后方可完成升级。
+- **`update` 依赖 npm 包已发布**：`learning-scientist update` 依赖 npm 上已发布主包 `learning-scientist`（Windows 还需已发布 `learning-scientist-windows-x64`）。
 
 - **并发写入时的短暂锁等待报错**：另一个进程持有笔记本写锁超过约 1.6 秒时，并发调用可能返回 `storage_unavailable` 或 `busy_exhausted`；笔记本没有问题，重试即可。
 

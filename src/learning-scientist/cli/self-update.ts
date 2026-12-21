@@ -13,12 +13,14 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isNonEmptyAbsolutePath } from "../host/codex/trusted-paths.ts";
 import type { CliCommandOutput } from "./install.ts";
 import { AGENT_ENV_MARKERS, type ConfirmFn } from "./memory.ts";
@@ -227,6 +229,32 @@ function isValidVersionToken(raw: string): boolean {
   return true;
 }
 
+function parseVersionProbeOutput(res: SubprocessResult): VersionProbeResult {
+  if (!res.ok) {
+    const detail =
+      res.status !== null
+        ? `exited with status ${res.status}`
+        : "could not be executed";
+    return { ok: false, detail };
+  }
+  const rawFirstLine = res.stdout.replaceAll("\r\n", "\n").split("\n")[0] ?? "";
+  const firstLine = rawFirstLine.endsWith("\r") ? rawFirstLine.slice(0, -1) : rawFirstLine;
+  if (!firstLine.startsWith("learning-scientist ")) {
+    return {
+      ok: false,
+      detail: firstLine.length > 0 ? `reported "${firstLine}"` : "produced no version output",
+    };
+  }
+  const version = firstLine.slice("learning-scientist ".length);
+  if (!isValidVersionToken(version)) {
+    return {
+      ok: false,
+      detail: `reported invalid version "${firstLine}"`,
+    };
+  }
+  return { ok: true, version, firstLine };
+}
+
 function probeExecutableVersion(
   executablePath: string,
   options: {
@@ -253,29 +281,40 @@ function probeExecutableVersion(
     timeoutMs: 10_000,
     ...(options.allowWinBatch !== undefined ? { allowWinBatch: options.allowWinBatch } : {}),
   });
-  if (!res.ok) {
-    const detail =
-      res.status !== null
-        ? `exited with status ${res.status}`
-        : "could not be executed";
-    return { ok: false, detail };
+  return parseVersionProbeOutput(res);
+}
+
+function probeJsScriptVersion(
+  nodePath: string,
+  scriptPath: string,
+  options: {
+    readonly env: Readonly<Record<string, string | undefined>>;
+    readonly platform: string;
+  },
+): VersionProbeResult {
+  try {
+    const st = statSync(scriptPath);
+    if (!st.isFile()) {
+      return { ok: false, detail: "not a regular file" };
+    }
+  } catch {
+    return { ok: false, detail: "not found or unreadable" };
   }
-  const rawFirstLine = res.stdout.replaceAll("\r\n", "\n").split("\n")[0] ?? "";
-  const firstLine = rawFirstLine.endsWith("\r") ? rawFirstLine.slice(0, -1) : rawFirstLine;
-  if (!firstLine.startsWith("learning-scientist ")) {
-    return {
-      ok: false,
-      detail: firstLine.length > 0 ? `reported "${firstLine}"` : "produced no version output",
-    };
-  }
-  const version = firstLine.slice("learning-scientist ".length);
-  if (!isValidVersionToken(version)) {
-    return {
-      ok: false,
-      detail: `reported invalid version "${firstLine}"`,
-    };
-  }
-  return { ok: true, version, firstLine };
+
+  const probeEnv: Record<string, string | undefined> = { ...options.env };
+  delete probeEnv[UPDATE_CONFIRMED_ENV];
+
+  const res = runSubprocess(
+    nodePath,
+    ["--disable-warning=ExperimentalWarning", scriptPath, "--version"],
+    {
+      env: probeEnv,
+      platform: options.platform,
+      timeoutMs: 10_000,
+      allowWinBatch: false,
+    },
+  );
+  return parseVersionProbeOutput(res);
 }
 
 // ---- Stable binary placement (Spec §5.2 & §10.5) ----------------------------------------------
@@ -541,7 +580,290 @@ function installStableBinary(input: {
   }
 }
 
-// ---- self-install (Spec §5.2 & §10.5) ---------------------------------------------------------
+// ---- Stable JS distribution placement (0.8.0 Spec §3) -----------------------------------------
+
+function isVirtualBunPath(filePath: string): boolean {
+  return (
+    filePath.startsWith("/$bunfs/") ||
+    filePath.includes("/$bunfs/") ||
+    filePath.includes("\\$bunfs\\") ||
+    filePath.includes("/~BUN/") ||
+    filePath.includes("\\~BUN\\")
+  );
+}
+
+function detectJsSelfScript(
+  selfPath: string | undefined,
+  platform: string,
+): string | null {
+  if (platform === "win32") {
+    return null;
+  }
+  if (selfPath !== undefined && selfPath.length > 0) {
+    return selfPath.toLowerCase().endsWith(".mjs") ? resolve(selfPath) : null;
+  }
+  const arg1 = process.argv[1];
+  if (typeof arg1 === "string" && arg1.length > 0) {
+    const resolvedArg1 = resolve(arg1);
+    if (
+      !isVirtualBunPath(resolvedArg1) &&
+      resolvedArg1 !== resolve(process.execPath) &&
+      resolvedArg1.toLowerCase().endsWith(".mjs")
+    ) {
+      return resolvedArg1;
+    }
+  }
+  try {
+    const selfFile = fileURLToPath(import.meta.url);
+    if (
+      !isVirtualBunPath(selfFile) &&
+      resolve(selfFile) !== resolve(process.execPath) &&
+      selfFile.toLowerCase().endsWith(".mjs")
+    ) {
+      return resolve(selfFile);
+    }
+  } catch {
+    // Compiled binary or non-file module URL.
+  }
+  return null;
+}
+
+function stableJsBundlePathFor(lsHome: string): string {
+  return join(lsHome, "bin", "cli.mjs");
+}
+
+function validateStableJsPaths(
+  lsHome: string,
+  stablePath: string,
+  jsDestPath: string,
+): StablePathCheckResult {
+  const launcherCheck = validateStableBinaryPaths(lsHome, stablePath);
+  if (!launcherCheck.ok) {
+    return launcherCheck;
+  }
+  const jsCheck = validateStableBinaryPaths(lsHome, jsDestPath);
+  if (!jsCheck.ok) {
+    return jsCheck;
+  }
+  return { ok: true, targetExists: launcherCheck.targetExists };
+}
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function resolveLauncherNodePath(
+  env: Readonly<Record<string, string | undefined>>,
+  platform: string,
+): string {
+  const currentExec = process.execPath;
+  const pathNode = resolveExecutableInPath("node", env, platform);
+  if (pathNode !== null && isNonEmptyAbsolutePath(pathNode)) {
+    try {
+      if (realpathSync(pathNode) === realpathSync(currentExec)) {
+        return pathNode;
+      }
+    } catch {
+      // Fall back to process.execPath when realpath fails.
+    }
+  }
+  return currentExec;
+}
+
+function buildPosixLauncherScript(nodePath: string, jsDestPath: string): string {
+  return [
+    "#!/bin/sh",
+    "# learning-scientist launcher",
+    `NODE=${shellSingleQuote(nodePath)}`,
+    '[ -x "$NODE" ] || NODE=$(command -v node)',
+    'if [ -z "$NODE" ]; then',
+    `  if [ "$1" = hook ]; then [ "$2" = agy ] && printf '{}'; exit 0; fi`,
+    '  echo "learning-scientist: Node.js 22.18 or newer was not found" >&2; exit 127',
+    "fi",
+    `exec "$NODE" --disable-warning=ExperimentalWarning ${shellSingleQuote(jsDestPath)} "$@"`,
+  ].join("\n") + "\n";
+}
+
+function writeAtomicPosixFile(input: {
+  readonly binDir: string;
+  readonly tmpPrefix: string;
+  readonly bytes: Buffer;
+  readonly mode: number;
+  readonly destPath: string;
+  readonly validateBeforeRename: () => StablePathCheckResult;
+}): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  const tmpPath = join(
+    input.binDir,
+    `${input.tmpPrefix}${process.pid}-${randomBytes(8).toString("hex")}.tmp`,
+  );
+  let fd: number | null = null;
+  let createdTmp = false;
+  try {
+    const flags =
+      constants.O_WRONLY |
+      constants.O_CREAT |
+      constants.O_EXCL |
+      (constants.O_NOFOLLOW ?? 0);
+    fd = openSync(tmpPath, flags, input.mode);
+    createdTmp = true;
+    let offset = 0;
+    while (offset < input.bytes.length) {
+      const written = writeSync(fd, input.bytes, offset, input.bytes.length - offset);
+      if (written <= 0) {
+        throw new Error("short_write");
+      }
+      offset += written;
+    }
+    closeSync(fd);
+    fd = null;
+    chmodSync(tmpPath, input.mode);
+
+    const preRenameCheck = input.validateBeforeRename();
+    if (!preRenameCheck.ok) {
+      throw new Error(preRenameCheck.error);
+    }
+
+    renameSync(tmpPath, input.destPath);
+    createdTmp = false;
+    return { ok: true };
+  } catch {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    if (createdTmp) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+    return { ok: false, error: "install_failed" };
+  }
+}
+
+function installStableJsDistribution(input: {
+  readonly selfScriptPath: string;
+  readonly lsHome: string;
+  readonly stablePath: string;
+  readonly jsDestPath: string;
+  readonly launcherScript: string;
+  readonly platform: string;
+}): StableInstallResult {
+  const preCheck = validateStableJsPaths(input.lsHome, input.stablePath, input.jsDestPath);
+  if (!preCheck.ok) {
+    return { ok: false, error: preCheck.error };
+  }
+
+  let srcJsBytes: Buffer;
+  try {
+    const srcStat = statSync(input.selfScriptPath);
+    if (!srcStat.isFile()) {
+      return { ok: false, error: "source_not_regular_file" };
+    }
+    srcJsBytes = readFileSync(input.selfScriptPath);
+  } catch {
+    return { ok: false, error: "source_unreadable" };
+  }
+
+  const launcherBytes = Buffer.from(input.launcherScript, "utf8");
+
+  let jsNeedsWrite = true;
+  try {
+    const st = lstatSync(input.jsDestPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      return { ok: false, error: "target_not_regular_file" };
+    }
+    if (readFileSync(input.jsDestPath).equals(srcJsBytes)) {
+      jsNeedsWrite = false;
+    }
+  } catch (err) {
+    const code = (err as { readonly code?: unknown } | null)?.code;
+    if (code !== "ENOENT") {
+      return { ok: false, error: "target_stat_failed" };
+    }
+  }
+
+  let launcherNeedsWrite = true;
+  let existingLauncherStat: ReturnType<typeof lstatSync> | null = null;
+  try {
+    existingLauncherStat = lstatSync(input.stablePath);
+    if (existingLauncherStat.isSymbolicLink() || !existingLauncherStat.isFile()) {
+      return { ok: false, error: "target_not_regular_file" };
+    }
+    if (readFileSync(input.stablePath).equals(launcherBytes)) {
+      launcherNeedsWrite = false;
+    }
+  } catch (err) {
+    const code = (err as { readonly code?: unknown } | null)?.code;
+    if (code !== "ENOENT") {
+      return { ok: false, error: "target_stat_failed" };
+    }
+  }
+
+  if (!jsNeedsWrite && !launcherNeedsWrite) {
+    const recheck = validateStableJsPaths(input.lsHome, input.stablePath, input.jsDestPath);
+    if (!recheck.ok) {
+      return { ok: false, error: recheck.error };
+    }
+    if (existingLauncherStat !== null && (existingLauncherStat.mode & 0o111) === 0) {
+      chmodSync(input.stablePath, 0o755);
+    }
+    return { ok: true, stablePath: input.stablePath, changed: false };
+  }
+
+  if (!ensureSafeDir(input.lsHome, 0o700, input.platform)) {
+    return { ok: false, error: "home_dir_unsafe" };
+  }
+  const binDir = dirname(input.stablePath);
+  if (!ensureSafeDir(binDir, 0o700, input.platform)) {
+    return { ok: false, error: "bin_dir_unsafe" };
+  }
+
+  const postDirCheck = validateStableJsPaths(input.lsHome, input.stablePath, input.jsDestPath);
+  if (!postDirCheck.ok) {
+    return { ok: false, error: postDirCheck.error };
+  }
+
+  const validateBoth = (): StablePathCheckResult =>
+    validateStableJsPaths(input.lsHome, input.stablePath, input.jsDestPath);
+
+  // Spec §3: Write cli.mjs first, then the launcher script, both atomically via temp + rename.
+  if (jsNeedsWrite) {
+    const jsWrite = writeAtomicPosixFile({
+      binDir,
+      tmpPrefix: ".ls-js-",
+      bytes: srcJsBytes,
+      mode: 0o644,
+      destPath: input.jsDestPath,
+      validateBeforeRename: validateBoth,
+    });
+    if (!jsWrite.ok) {
+      return { ok: false, error: jsWrite.error };
+    }
+  }
+
+  if (launcherNeedsWrite) {
+    const launcherWrite = writeAtomicPosixFile({
+      binDir,
+      tmpPrefix: ".ls-bin-",
+      bytes: launcherBytes,
+      mode: 0o755,
+      destPath: input.stablePath,
+      validateBeforeRename: validateBoth,
+    });
+    if (!launcherWrite.ok) {
+      return { ok: false, error: launcherWrite.error };
+    }
+  }
+
+  return { ok: true, stablePath: input.stablePath, changed: true };
+}
+
+// ---- self-install (Spec §5.2 & §10.5; 0.8.0 Spec §3) ------------------------------------------
 
 export function runSelfInstallCommand(input: SelfInstallCommandInput): CliCommandOutput {
   const effectivePlatform = input.platform !== undefined ? input.platform : process.platform;
@@ -572,11 +894,86 @@ export function runSelfInstallCommand(input: SelfInstallCommandInput): CliComman
       stderr: "learning-scientist self-install: invalid storage home directory\n",
     };
   }
+  const stablePath = stableBinaryPathFor(lsHome, effectivePlatform);
+  const expectedLine = `learning-scientist ${input.currentVersion}`;
+  const jsSelfScript = detectJsSelfScript(input.selfPath, effectivePlatform);
+
+  if (jsSelfScript !== null) {
+    const jsDestPath = stableJsBundlePathFor(lsHome);
+    const jsPathCheck = validateStableJsPaths(lsHome, stablePath, jsDestPath);
+    if (!jsPathCheck.ok) {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: `learning-scientist self-install: ${jsPathCheck.error}\n`,
+      };
+    }
+
+    const srcProbe = probeJsScriptVersion(process.execPath, jsSelfScript, {
+      env: input.env,
+      platform: effectivePlatform,
+    });
+    if (!srcProbe.ok || srcProbe.firstLine !== expectedLine) {
+      const detail = srcProbe.ok ? `reported "${srcProbe.firstLine}"` : srcProbe.detail;
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr:
+          `learning-scientist self-install: refusing to install "${jsSelfScript}" ` +
+          `(expected "${expectedLine}", ${detail}). ` +
+          "Build the standalone binary or run a released learning-scientist distribution instead of running from source.\n",
+      };
+    }
+
+    if (!updateConfirmed) {
+      const ans = promptConfirm(
+        input.confirm!,
+        `Install learning-scientist to ${stablePath}? [y/N] `,
+      );
+      if (!isAffirmative(ans)) {
+        return {
+          exitCode: 0,
+          stdout: "Self-install cancelled.\n",
+          stderr: "",
+        };
+      }
+    }
+
+    const oldVersion = readStableVersion(lsHome, stablePath, input.env, effectivePlatform);
+    const nodePath = resolveLauncherNodePath(input.env, effectivePlatform);
+    const launcherScript = buildPosixLauncherScript(nodePath, jsDestPath);
+    const installed = installStableJsDistribution({
+      selfScriptPath: jsSelfScript,
+      lsHome,
+      stablePath,
+      jsDestPath,
+      launcherScript,
+      platform: effectivePlatform,
+    });
+    if (!installed.ok) {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: `learning-scientist self-install: ${installed.error}\n`,
+      };
+    }
+
+    const lines = [
+      `Previous version: ${oldVersion}`,
+      `Current version: ${input.currentVersion}`,
+      `Installed: ${installed.stablePath} (${installed.changed ? "updated" : "unchanged"})`,
+    ];
+    return {
+      exitCode: 0,
+      stdout: `${lines.join("\n")}\n`,
+      stderr: "",
+    };
+  }
+
   const selfPath =
     input.selfPath !== undefined && input.selfPath.length > 0
       ? input.selfPath
       : process.execPath;
-  const stablePath = stableBinaryPathFor(lsHome, effectivePlatform);
 
   // Spec §10.5: Validate lsHome, bin dir, and target before any version probe, read, chmod, or replace.
   const pathCheck = validateStableBinaryPaths(lsHome, stablePath);
@@ -590,7 +987,6 @@ export function runSelfInstallCommand(input: SelfInstallCommandInput): CliComman
 
   // Spec §20.1: Verify the source executable reports "learning-scientist <currentVersion>"
   // before writing or changing permissions.
-  const expectedLine = `learning-scientist ${input.currentVersion}`;
   const srcProbe = probeExecutableVersion(selfPath, {
     env: input.env,
     platform: effectivePlatform,

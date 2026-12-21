@@ -1,27 +1,29 @@
 #!/usr/bin/env node
-// Generates the five platform npm packages and the main launcher package
-// from binaries produced by src/learning-scientist/release/build.ts.
+// Generates the Windows platform npm package and the main learning-scientist package
+// (carrying dist/cli.mjs for macOS/Linux and optionalDependencies for Windows).
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PLATFORMS = [
-  { target: "darwin-arm64", os: "darwin", cpu: "arm64", ext: "" },
-  { target: "darwin-x64", os: "darwin", cpu: "x64", ext: "" },
-  { target: "linux-arm64", os: "linux", cpu: "arm64", ext: "" },
-  { target: "linux-x64", os: "linux", cpu: "x64", ext: "" },
   { target: "windows-x64", os: "win32", cpu: "x64", ext: ".exe" },
 ];
 
 function parseArgs(argv) {
   let binariesDir;
+  let jsPath;
   let outDir;
   let i = 0;
   while (i < argv.length) {
     const flag = argv[i];
     if (flag === "--binaries" && i + 1 < argv.length && binariesDir === undefined) {
       binariesDir = argv[i + 1];
+      i += 2;
+      continue;
+    }
+    if (flag === "--js" && i + 1 < argv.length && jsPath === undefined) {
+      jsPath = argv[i + 1];
       i += 2;
       continue;
     }
@@ -32,10 +34,14 @@ function parseArgs(argv) {
     }
     return null;
   }
-  if (!binariesDir || !outDir) {
+  if (!binariesDir || !jsPath || !outDir) {
     return null;
   }
-  return { binariesDir: resolve(binariesDir), outDir: resolve(outDir) };
+  return {
+    binariesDir: resolve(binariesDir),
+    jsPath: resolve(jsPath),
+    outDir: resolve(outDir),
+  };
 }
 
 function copyIfExists(src, dst) {
@@ -44,10 +50,18 @@ function copyIfExists(src, dst) {
   }
 }
 
+function isRegularFile(filePath) {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function main() {
   const parsed = parseArgs(process.argv.slice(2));
   if (!parsed) {
-    process.stderr.write("usage: node npm/build-packages.mjs --binaries <dir> --out <dir>\n");
+    process.stderr.write("usage: node npm/build-packages.mjs --binaries <dir> --js <cli.mjs> --out <dir>\n");
     process.exit(2);
   }
 
@@ -61,10 +75,15 @@ function main() {
     process.exit(1);
   }
 
-  // Verify all five binaries exist before writing output.
+  if (!isRegularFile(parsed.jsPath)) {
+    process.stderr.write(`build-packages.mjs: missing JS bundle ${parsed.jsPath}\n`);
+    process.exit(1);
+  }
+
+  // Verify the required platform binary exists before writing output.
   for (const p of PLATFORMS) {
     const srcBin = join(parsed.binariesDir, `learning-scientist-${version}-${p.target}${p.ext}`);
-    if (!existsSync(srcBin)) {
+    if (!isRegularFile(srcBin)) {
       process.stderr.write(`build-packages.mjs: missing binary ${srcBin}\n`);
       process.exit(1);
     }
@@ -108,10 +127,12 @@ function main() {
     copyIfExists(join(ossRootDir, "NOTICE"), join(pkgOutDir, "NOTICE"));
   }
 
-  // Build main launcher package (never includes scripts).
+  // Build main package (zero dependencies, never includes scripts).
   const mainOutDir = join(parsed.outDir, "learning-scientist");
   const mainBinOutDir = join(mainOutDir, "bin");
+  const mainDistOutDir = join(mainOutDir, "dist");
   mkdirSync(mainBinOutDir, { recursive: true });
+  mkdirSync(mainDistOutDir, { recursive: true });
 
   const mainPkgOut = {
     name: mainPkgSrc.name,
@@ -134,6 +155,7 @@ function main() {
   if (process.platform !== "win32") {
     chmodSync(dstLauncher, 0o755);
   }
+  copyFileSync(parsed.jsPath, join(mainDistOutDir, "cli.mjs"));
   copyFileSync(join(mainSrcDir, "README.md"), join(mainOutDir, "README.md"));
   copyIfExists(join(ossRootDir, "LICENSE"), join(mainOutDir, "LICENSE"));
   copyIfExists(join(ossRootDir, "NOTICE"), join(mainOutDir, "NOTICE"));
