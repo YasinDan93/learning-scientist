@@ -308,7 +308,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `workspaces/`：外置 SQLite 筆記本與附屬狀態檔案（`~/.learning-scientist/workspaces/`）
   - `ui-settings.json`：選用的本機頁面介面與召回設定（`language`、`theme`、`homePage`、`openLastProject`、`lastProject`、`noteLanguages`、`recallBudgetBytes`、`tagTable`、`projects`）
 
-## 已知限制（v0.8.0）
+## 已知限制（v0.8.1）
 
 - **Linux 鉤子尚未用真實工具驗證**：Linux 上的宿主鉤子目前僅有自動化測試，尚未於真實 Linux 環境用真實 Claude Code、Codex 或 AGY 驗證。
 - **`update` 依賴 npm 套件已發布**：`learning-scientist update` 依賴 npm 上已發布主套件 `learning-scientist`（Windows 還須已發布 `learning-scientist-windows-x64`）。

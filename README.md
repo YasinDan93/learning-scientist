@@ -306,7 +306,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `workspaces/`: external SQLite notebooks and sidecars (`~/.learning-scientist/workspaces/`)
   - `ui-settings.json`: optional UI preferences and recall settings (`language`, `theme`, `homePage`, `openLastProject`, `lastProject`, `noteLanguages`, `recallBudgetBytes`, `tagTable`, `projects`)
 
-## Known Limitations (v0.8.0)
+## Known Limitations (v0.8.1)
 
 - **Linux hooks not yet verified with real tools**: Linux hook integration is covered by automated tests, not yet verified against real Claude Code, Codex, or AGY installations on Linux.
 - **`update` requires npm packages to be published**: `learning-scientist update` depends on `learning-scientist` (and `learning-scientist-windows-x64` on Windows) being published on npm.

@@ -122,13 +122,10 @@ export function withDisplayTranslationsLock<T>(
   }
 
   try {
-    lockDb.exec("PRAGMA busy_timeout = 0;");
-    if (process.platform !== "win32") {
-      try {
-        chmodSync(lockDbPath, 0o600);
-      } catch {
-        // Non-POSIX filesystems may ignore chmod.
-      }
+    try {
+      lockDb.exec("PRAGMA busy_timeout = 0;");
+    } catch (err) {
+      return { ok: false, reason: isLockDbBusyError(err) ? "busy" : "error" };
     }
 
     const deadline = Date.now() + timeoutMs;
@@ -138,6 +135,14 @@ export function withDisplayTranslationsLock<T>(
     }
     if (lockResult === "error") {
       return { ok: false, reason: "error" };
+    }
+
+    if (process.platform !== "win32") {
+      try {
+        chmodSync(lockDbPath, 0o600);
+      } catch {
+        // Non-POSIX filesystems may ignore chmod.
+      }
     }
 
     try {

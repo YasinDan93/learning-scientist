@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.1 - 2026-12-22
+
+### Fixed
+
+- Bidirectional control characters are escaped in prompts and CLI output.
+- Storage migration names a damaged translation lock (`translation_lock_unavailable`).
+
 ## 0.8.0 - 2026-12-22
 
 ### Changed

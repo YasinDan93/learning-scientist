@@ -196,14 +196,25 @@ function hasWhitespaceChar(value: string): boolean {
   return false;
 }
 
+function isEscapedTerminalControl(code: number): boolean {
+  return (
+    (code >= 0x7f && code <= 0x9f) ||
+    code === 0x061c ||
+    code === 0x200e ||
+    code === 0x200f ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069)
+  );
+}
+
 export function escapeTerminalControls(text: string): string {
   let out = "";
   let last = 0;
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
-    if (code >= 0x7f && code <= 0x9f) {
+    if (isEscapedTerminalControl(code)) {
       out += text.slice(last, i);
-      out += `\\u00${code.toString(16).padStart(2, "0")}`;
+      out += `\\u${code.toString(16).padStart(4, "0")}`;
       last = i + 1;
     }
   }

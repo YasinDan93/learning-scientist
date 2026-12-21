@@ -305,6 +305,9 @@ export function migrateWorkspaceStorage(input: MigrateWorkspaceStorageInput): Mi
         if (locked.reason === "unsafe_path" || locked.reason === "storage_unavailable") {
           return refused("unexpected_entry", projectNamespace);
         }
+        if (locked.reason === "error") {
+          return refused("translation_lock_unavailable", projectNamespace);
+        }
         return refused("internal_error", projectNamespace);
       }
       return locked.value;
