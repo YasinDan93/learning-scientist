@@ -21,10 +21,12 @@ beforeAll(() => {
   const built = spawnSync(process.execPath, ["build", "--target=node", join(repo, "src/learning-scientist/cli/node-entry.ts"), "--outfile", bundle], { encoding: "utf8" });
   if (built.status !== 0) throw new Error(built.stderr);
 }, 60_000);
-afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+const outside: string[] = [];
+afterAll(() => {
+  for (const dir of [tmp, ...outside]) rmSync(dir, { recursive: true, force: true });
+});
 
-function world(name: string) {
-  const root = join(tmp, name);
+function world(name: string, root = join(tmp, name)) {
   const home = join(root, "ho me's");
   const ws = join(root, "ws");
   const pathDir = join(root, "path");
@@ -111,7 +113,10 @@ describe.if(posix)("0.8.0 JS distribution", () => {
   }, 30_000);
 
   test("6 the launcher serves MCP over stdio", () => {
-    const w = world("six");
+    // The spawned server rejects configs under temp directories (/tmp on Linux), so this one lives in the checkout.
+    const outsideTemp = realpathSync(mkdtempSync(join(repo, ".ls080-mcp-")));
+    outside.push(outsideTemp);
+    const w = world("six", outsideTemp);
     expect(w.selfInstall().status).toBe(0);
     const applied = runLearningScientistCli({
       argv: ["install", "--host", "mcp", "--workspace", w.ws, "--principal", "owner", "--apply"],
