@@ -28,7 +28,7 @@
 
 - **僅在本機執行**：所有儲存、檢索、校驗與注入皆在本機完成，不上傳任何內容。
 - **預設不讀取**：未授權的空白工作區不會被鉤子、`doctor` 或 `proposals list` 自動讀取或開通。
-- **AGY 例外**：為某個工作區安裝 AGY 鉤子後，即使該工作區是空白的或已撤銷授權，鉤子在同一對話的第二輪起每輪都會從 AGY 資料目錄讀取目前對話的紀錄；未授權期間讀到的內容不會儲存、不會注入，之後授權了也不會補收（詳見[已知限制](#已知限制v050)）。
+- **AGY 例外**：為某個工作區安裝 AGY 鉤子後，即使該工作區是空白的或已撤銷授權，鉤子在同一對話的第二輪起每輪都會從 AGY 資料目錄讀取目前對話的紀錄；未授權期間讀到的內容不會儲存、不會注入，之後授權了也不會補收（詳見[已知限制](#已知限制v060)）。
 - **須由使用者主動授權資料夾**：必須由使用者透過確認後的首條 `learning-scientist remember` 明確授權工作區，才會寫入或注入記憶。
 - **零遙測、無背景聯網**：不發起背景網路連線、無自動更新檢查，也不觸發外部模型呼叫。`learning-scientist update` 是唯一聯網的命令（僅在你手動執行並確認後連線 npm 官方源）。
 
@@ -236,6 +236,38 @@ learning-scientist revoke --workspace /abs/path/to/project --principal owner --a
 learning-scientist migrate --workspace /abs/path/to/project
 ```
 
+## 本機唯讀頁面（`ui`）
+
+在瀏覽器中直接檢視專案記憶、召回紀錄、待確認提議與接入健康狀態，無需呼叫任何 AI 模型：
+
+```sh
+learning-scientist ui
+learning-scientist ui --port 4310 --no-open
+```
+
+- 僅監聽 `127.0.0.1`，列印附帶隨機權杖的本機網址（`http://127.0.0.1:<port>/?t=<token>`），驗證 `Host` 標頭並以 `Content-Security-Policy` 禁止外部資源；於前景執行，按 `Ctrl+C` 結束。
+- **嚴格唯讀**：開啟頁面與所有 `GET` 請求不會修改筆記本、鉤子或 MCP 設定，不寫召回回執，不升級舊版筆記本結構（顯示為不可用），已撤銷授權的專案不回傳任何筆記內容。唯一可寫檔案是 `~/.learning-scientist/ui-settings.json`（透過 `PUT /api/settings` 原子寫入；在程式設計代理環境中 `PUT` 回傳 `403`；若最終序列化檔案超過 64 KiB 則回傳 `400` 且原檔案維持不變）。
+- **Windows 限制**：頁面中的命令列跳脫僅適用於 POSIX shell。在 Windows（`win32`）上，介面與頁面不產生可直接執行的命令字串或「複製」按鈕（`/api/session` 回傳 `copyableCommands: false`，`pending` 與 `command` 回傳未跳脫的參數清單 `args` 且 `commands`/`command` 為 `null`，`health.hosts[].fix` 為 `null`），頁面改為分項列出參數供使用者在終端機裡自行填寫。
+- **頁面檢視**：專案清單（目前目錄所在專案排第一，顯示待確認數量角標）、**召回紀錄**（最多 200 筆，顯示當時那一版摘要與省略筆數）、**筆記**（後端跨鍵名/摘要/全文/條件/標籤搜尋、單標籤篩選、摘要到全文、版本歷史、關聯與衝突、含改前改後與修改人的糾正紀錄、來源指標，以及僅組合字串不執行的「記一則」與「糾正這則」命令產生器）、**待確認**（提議支援輸入駁回原因即時產生跳脫後的終端機命令、衝突顯示筆數並可跳轉相關筆記）、**健康狀態**（單獨顯示「記憶服務設定」即 `mcp.json` 狀態；已安裝工具靠前展示並於異常時提供可複製的 `doctor` 修復命令，未安裝工具摺疊在「其他支援的接入方式」；`opencode` 依 `opencode.json` 判斷 MCP，Claude Code / Codex / AGY 不啟動子程序查詢而顯示「未檢查」並提供 `claude mcp list` 等檢視命令；在地化唯讀 `doctor`、唯讀自檢、附風險說明的唯讀「撤銷授權」命令產生器以及不含筆記正文的「匯出問題報告」），以及獨立的**設定**頁（介面語言、外觀、預設首頁、直達上次專案及召回設定）。目前專案、頁籤與選取項目寫入網址列 `location.hash` 並附頂欄「重新整理」按鈕，重新整理、前進後退與多分頁互不干擾。
+- **召回設定（`ui-settings.json`）**：可在設定頁或 `ui-settings.json` 中依全域或單一專案設定 `recallBudgetBytes`（整數 `2000`–`16000` 或 `null`；**上限只能調小**，實際預算取原本上限與設定值的較小者，各用戶端原有上限不變）與 `tagTable`（設為 `false` 時在所有召回路徑移除標籤表，`true` 或預設維持原行為，不會替原本沒有的路徑加上），以及依專案覆蓋 `projects.<id>`（專案覆蓋優先於全域，某欄位傳 `null` 即可回到全域值）。CLI `recall`、MCP `ls_recall` 與三種鉤子每次召回時直接讀取，無需重新啟動或改動宿主設定；無設定檔、檔案損壞或值非法時輸出維持不變。
+- **選用顯示譯文（`display-translations.json`）**：如需在不改動原筆記的前提下於頁面顯示譯文，可在筆記本目錄（`notebook.sqlite` 同層目錄）放置選用檔案 `display-translations.json`：
+
+```json
+{
+  "schema": 1,
+  "translations": {
+    "zh-TW": {
+      "<revisionId>": {
+        "summary": "譯文摘要",
+        "detail": "譯文全文"
+      }
+    }
+  }
+}
+```
+
+譯文嚴格依 `<revisionId>` 對應（缺失、損壞或版本號不符時自動忽略）；原文欄位永不變動，頁面會標示「譯文」並提供「看原文」切換；召回路徑從不讀取此檔案。
+
 ## 稽核紀錄、自檢、清理與解除安裝
 
 - **CLI 寫入稽核紀錄（`history`）**：每次進入確認階段的寫入嘗試（包含命中代理環境 `agent_environment_detected`、無終端、拒絕確認、寫入成功與失敗）皆會於 `~/.learning-scientist/logs/cli-<命名空間>.jsonl` 追加一行最小紀錄，不含摘要、條件、標籤或駁回原因正文。唯讀檢視：
@@ -273,8 +305,9 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `logs/`：最小鉤子與 CLI 稽核日誌（不含提示詞、命令、輸出與筆記正文）
   - `state/`：AGY 會話游標與指紋狀態
   - `workspaces/`：外置 SQLite 筆記本與附屬狀態檔案（`~/.learning-scientist/workspaces/`）
+  - `ui-settings.json`：選用的本機頁面介面與召回設定（`language`、`theme`、`homePage`、`openLastProject`、`lastProject`、`recallBudgetBytes`、`tagTable`、`projects`）
 
-## 已知限制（v0.5.0）
+## 已知限制（v0.6.0）
 
 - **Linux 鉤子尚未用真實工具驗證**：Linux 上的宿主鉤子目前僅有自動化測試，尚未於真實 Linux 環境用真實 Claude Code、Codex 或 AGY 驗證。
 - **`update` 依賴 npm 主套件與平台套件皆已發布**：`learning-scientist update` 僅在 npm 上同時發布了主套件 `learning-scientist` 與對應平台二進位套件後方可完成升級。

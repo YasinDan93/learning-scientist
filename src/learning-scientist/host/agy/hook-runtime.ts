@@ -14,7 +14,9 @@ import {
   RETRIEVED_NOTES_LINE_RESERVE_BYTES,
   runHookTurnWithTextSupplement,
 } from "../../session/recall-pipeline.ts";
+import { readRecallSettingsForWorkspace } from "../../session/recall-settings.ts";
 import { loadM2Sidecar } from "../../session/sidecar.ts";
+import { currentLearningStorageConfig } from "../../session/storage-locator.ts";
 import { openAuthorizedWorkspaceKernelReadOnly } from "../../session/workspace-store.ts";
 import { syncCanonicalSha256 } from "../../store/types.ts";
 import { isValidHostId } from "../codex/hook-runtime.ts";
@@ -488,8 +490,24 @@ export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRun
         }
 
         // W-5: Compute packet budget after prefix and newline separator.
+        const userRecallSettings = readRecallSettingsForWorkspace(
+          currentLearningStorageConfig().root,
+          binding.workspace,
+        );
+        const effectiveContextBudget =
+          userRecallSettings.recallBudgetBytes !== null
+            ? Math.min(contextBudget, userRecallSettings.recallBudgetBytes)
+            : contextBudget;
+        const effectiveSoftBudget =
+          userRecallSettings.recallBudgetBytes !== null
+            ? Math.min(HOOK_SOFT_BUDGET_BYTES, userRecallSettings.recallBudgetBytes)
+            : HOOK_SOFT_BUDGET_BYTES;
+        const effectiveSoftTagTableMaxBytes =
+          effectiveSoftBudget < HOOK_SOFT_BUDGET_BYTES
+            ? Math.min(HOOK_SOFT_TAG_TABLE_MAX_BYTES, Math.floor(effectiveSoftBudget / 4))
+            : HOOK_SOFT_TAG_TABLE_MAX_BYTES;
         const prefixBytes = Buffer.byteLength(AGY_MEMORY_PREFIX, "utf8");
-        const packetBudget = contextBudget - prefixBytes - 1;
+        const packetBudget = effectiveContextBudget - prefixBytes - 1;
         if (packetBudget <= 0) {
           persistNonInjectState();
           return quietRuntimeResult(
@@ -508,7 +526,7 @@ export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRun
           ? Math.max(0, packetBudget - RETRIEVED_NOTES_LINE_RESERVE_BYTES)
           : packetBudget;
         const compileBudgetBytes = notesBudget + (hasPrompt ? promptBytes + 1 : 0);
-        const softPacketBudget = Math.max(0, HOOK_SOFT_BUDGET_BYTES - prefixBytes - 1);
+        const softPacketBudget = Math.max(0, effectiveSoftBudget - prefixBytes - 1);
         const softNotesBudget = textPrefetchEnabled
           ? Math.max(0, softPacketBudget - RETRIEVED_NOTES_LINE_RESERVE_BYTES)
           : softPacketBudget;
@@ -516,7 +534,7 @@ export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRun
         const turnId = agyTurnKey(conversationId, initialNumSteps);
         const deliveryId = agyDeliveryId(conversationId, initialNumSteps);
 
-        const includeTagTable = binding.tagTable === true;
+        const includeTagTable = binding.tagTable === true && userRecallSettings.tagTable;
         const turnExec = runHookTurnWithTextSupplement(
           {
             workspace: binding.workspace,
@@ -528,7 +546,7 @@ export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRun
             ...(useSoftBudget
               ? {
                   softOptionalBudgetBytes: softNotesBudget,
-                  ...(includeTagTable ? { softTagTableMaxBytes: HOOK_SOFT_TAG_TABLE_MAX_BYTES } : {}),
+                  ...(includeTagTable ? { softTagTableMaxBytes: effectiveSoftTagTableMaxBytes } : {}),
                 }
               : {}),
             ...(includeTagTable ? { includeTagCatalogue: true } : {}),
@@ -610,7 +628,7 @@ export function createAgyHookRuntime(binding: AgyHookRuntimeBinding): AgyHookRun
         const packet = composed.text;
         const fullText = `${AGY_MEMORY_PREFIX}\n${packet}`;
         // W-5: Explicit final byte budget check.
-        if (Buffer.byteLength(fullText, "utf8") > contextBudget) {
+        if (Buffer.byteLength(fullText, "utf8") > effectiveContextBudget) {
           persistNonInjectState();
           return quietRuntimeResult(
             "context_budget_exceeded",

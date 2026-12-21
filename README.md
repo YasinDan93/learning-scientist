@@ -28,7 +28,7 @@ It stores verified project rules, decisions, execution receipts, and worked-erro
 
 - **Local only**: runs completely on your machine and uploads nothing.
 - **No reading by default**: blank workspaces are never provisioned or read automatically by hooks, `doctor`, or `proposals list`.
-- **AGY exception**: once you install the AGY hook for a workspace, on every turn after the first in a conversation the hook reads that conversation's transcript from the AGY data directory even if the workspace is blank or revoked; anything read while unauthorized is never saved, never injected, and never imported retroactively if you authorize later (see [Known Limitations](#known-limitations-v050)).
+- **AGY exception**: once you install the AGY hook for a workspace, on every turn after the first in a conversation the hook reads that conversation's transcript from the AGY data directory even if the workspace is blank or revoked; anything read while unauthorized is never saved, never injected, and never imported retroactively if you authorize later (see [Known Limitations](#known-limitations-v060)).
 - **Explicit folder authorization**: each workspace requires an explicit owner grant (created on your first confirmed `learning-scientist remember`) before memory is written or injected.
 - **Zero telemetry**: no background network calls, no automatic update checks, and no external model calls. `learning-scientist update` is the only command that accesses the network (the npm registry, only when you run and confirm it manually).
 
@@ -234,6 +234,38 @@ Revocation is **irreversible in v0.1**; notebook files are kept on disk, but hoo
 learning-scientist migrate --workspace /abs/path/to/project
 ```
 
+## Local Read-Only Page (`ui`)
+
+Inspect your projects, recall records, active notes, pending proposals/conflicts, and integration health in a local browser page without invoking any AI model:
+
+```sh
+learning-scientist ui
+learning-scientist ui --port 4310 --no-open
+```
+
+- Listens on `127.0.0.1` only with a per-session random token (`http://127.0.0.1:<port>/?t=<token>`), validates the `Host` header, blocks external resources via `Content-Security-Policy`, and runs in the foreground until `Ctrl+C`.
+- **Strictly read-only**: opening the page and calling any `GET` endpoint never modifies notebooks, hook configs, or MCP configs, never writes delivery receipts, never upgrades older schemas (shown as `unavailable`), and hides all note content for revoked projects. The only writable file is `~/.learning-scientist/ui-settings.json` via `PUT /api/settings` (blocked with `403` inside coding-agent environments; rejected with `400` without modifying the file if the serialized file would exceed 64 KiB).
+- **Windows limitation**: shell quoting in the UI targets POSIX shells only. On Windows (`win32`), the UI does not generate copyable command strings or Copy buttons; instead, `/api/session` reports `copyableCommands: false`, `pending` / `command` return unescaped argument lists (`args`) with `commands`/`command: null`, `health.hosts[].fix` is `null`, and the page lists the arguments item by item for manual entry in your terminal.
+- **Views**: project picker (current directory first, with pending count badges), **Recalls** (up to 200 recent deliveries with exact delivered revision summaries and omitted counts), **Notes** (server-side keyword search across keys/summaries/details/conditions/tags, tag filter, summary → detail, version history, links, corrections with before/after text, sources, plus read-only terminal command builders for `remember` and `review correct`), **Pending** (proposals with custom reject reason input and copyable terminal commands, conflicts with count and jump to related notes), **Health** (memory server config row for `mcp.json`, installed hosts shown up front with copyable `doctor` fix commands when issues are detected and uninstalled hosts collapsed under **Other supported integrations**, `opencode` MCP checked from `opencode.json` while Claude Code/Codex/AGY MCP is marked unchecked with terminal commands such as `claude mcp list`, localized read-only `doctor` details, read-only self-check, a read-only `revoke` command builder with risk warning, and **Export issue report** without note bodies), and independent **Settings** (language, theme, start page, reopen last project, and recall settings). Navigation state is stored in `location.hash` with a top-bar **Refresh** button so browser back/forward, refresh, and multiple tabs stay independent.
+- **Recall settings (`ui-settings.json`)**: optionally tighten the recall byte cap (`recallBudgetBytes`: integer `2000`–`16000` or `null`, applied as `min(existingBudget, setting)`—can only tighten existing client/config limits, never raise them) and turn off tag tables across all recall paths (`tagTable: false`; `true` or unset keeps each path's original behavior), either globally or per project (`projects.<id>` overrides global; setting a project field to `null` reverts to global). CLI `recall`, MCP `ls_recall`, and all three host hooks read `~/.learning-scientist/ui-settings.json` on every recall without restarting or editing host configs; if the file is missing, corrupted, or invalid, recall output stays unchanged.
+- **Optional display translations (`display-translations.json`)**: to display translated note text in the UI without modifying the notebook, place a JSON file at `<notebook-dir>/display-translations.json` (next to `notebook.sqlite`):
+
+```json
+{
+  "schema": 1,
+  "translations": {
+    "zh-CN": {
+      "<revisionId>": {
+        "summary": "Translated summary",
+        "detail": "Translated detail"
+      }
+    }
+  }
+}
+```
+
+Translations match strictly by `<revisionId>` (outdated, missing, or malformed entries are ignored cleanly). Original note text is never changed, the UI labels translated notes with a toggle to view the original text, and recall never reads this file.
+
 ## Audit History, Diagnostics, Disk Governance & Uninstall
 
 - **CLI write audit log (`history`)**: every confirmation-stage write attempt (including `agent_environment_detected`, non-TTY refusals, declines, applied writes, and failures) appends one minimal JSONL entry under `~/.learning-scientist/logs/cli-<namespace>.jsonl` without recording summary, conditions, tags, or reason text. Inspect it read-only:
@@ -271,8 +303,9 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `logs/`: minimal JSONL hook and CLI audit logs (no prompt, command, output, or note bodies)
   - `state/`: per-conversation AGY cursor and fingerprint files
   - `workspaces/`: external SQLite notebooks and sidecars (`~/.learning-scientist/workspaces/`)
+  - `ui-settings.json`: optional UI preferences and recall settings (`language`, `theme`, `homePage`, `openLastProject`, `lastProject`, `recallBudgetBytes`, `tagTable`, `projects`)
 
-## Known Limitations (v0.5.0)
+## Known Limitations (v0.6.0)
 
 - **Linux hooks not yet verified with real tools**: Linux hook integration is covered by automated tests, not yet verified against real Claude Code, Codex, or AGY installations on Linux.
 - **`update` requires npm packages to be published**: `learning-scientist update` depends on both the main `learning-scientist` package and the platform binary packages being published on npm.

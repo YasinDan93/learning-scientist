@@ -81,7 +81,7 @@ function makeEnv(hosts: readonly string[] = ["claude", "codex", "agy", "opencode
   script(join(state, "prefix", "bin", "learning-scientist"), `#!/bin/sh\n[ "$1" = --version ] && { echo "learning-scientist 9.9.9"; exit 0; }\necho "launcher $*" >> "$FAKE_STATE/log"\nmkdir -p "$LEARNING_SCIENTIST_HOME/bin" && cp "$0" "$LEARNING_SCIENTIST_HOME/bin/learning-scientist"\n`);
   writeFileSync(join(state, "log"), "");
   const selfPath = join(base, "self-v1");
-  script(selfPath, "#!/bin/sh\necho learning-scientist 0.5.0\n# build one\n");
+  script(selfPath, `#!/bin/sh\necho learning-scientist ${LEARNING_SCIENTIST_VERSION}\n# build one\n`);
   if (hosts.includes("agy")) mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
   const lsHome = join(home, ".learning-scientist");
   const env: Record<string, string> = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, LEARNING_SCIENTIST_HOME: lsHome, CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeDir, FAKE_STATE: state, FAKE_RUNTIME: process.execPath };
@@ -127,7 +127,7 @@ describe.if(posix)("0.5.0 program placement", () => {
     mkdirSync(outside);
     mkdirSync(other.lsHome);
     symlinkSync(outside, join(other.lsHome, "bin"));
-    writeFileSync(join(outside, "learning-scientist"), "#!/bin/sh\necho learning-scientist 0.5.0\n# build one\n", { mode: 0o600 });
+    writeFileSync(join(outside, "learning-scientist"), `#!/bin/sh\necho learning-scientist ${LEARNING_SCIENTIST_VERSION}\n# build one\n`, { mode: 0o600 });
     const r = cli(other, ["self-install"], { confirm: answers() });
     expect(r.exitCode).not.toBe(0);
     expect(statSync(join(outside, "learning-scientist")).mode & 0o777).toBe(0o600);
@@ -140,7 +140,7 @@ describe.if(posix)("0.5.0 program placement", () => {
     const settings = () => { const c = configs(e) as Record<string, string>; delete c[e.stable]; return c; };
     const before = settings();
     const next = join(e.base, "self-v2");
-    script(next, "#!/bin/sh\necho learning-scientist 0.5.0\n# build two\n");
+    script(next, `#!/bin/sh\necho learning-scientist ${LEARNING_SCIENTIST_VERSION}\n# build two\n`);
     expect(cli(e, ["self-install"], { confirm: answers(), selfPath: next }).exitCode).toBe(0);
     expect(read(e.stable)).toBe(read(next));
     expect(settings()).toEqual(before);
@@ -358,7 +358,7 @@ describe("0.5.0 npm packages", () => {
   });
 
   test("16. version", () => {
-    expect(LEARNING_SCIENTIST_VERSION).toBe("0.5.0");
-    expect(SERVER_VERSION).toBe("0.5.0");
+    expect(LEARNING_SCIENTIST_VERSION).toBe("0.6.0");
+    expect(SERVER_VERSION).toBe("0.6.0");
   });
 });

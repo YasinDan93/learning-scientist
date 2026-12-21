@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.0 - 2026-12-20
+
+### Added
+
+- **Local read-only web UI (`learning-scientist ui [--port <N>] [--no-open]`)**:
+  - Starts a foreground loopback-only HTTP server (`127.0.0.1`) with a per-session random token (`http://127.0.0.1:<port>/?t=<token>`), strict `Host` validation, `Content-Security-Policy` blocking external sources, `Cache-Control: no-store`, and a self-contained single-file page embedded directly into the standalone binary.
+  - Project list discovered from `config/mcp.json`, hook configs, and the current directory (when authorized), deduplicated by canonical path with the current project listed first and per-project `pendingCount` badges.
+  - Per-project read-only views: **Recalls** (up to 200 recent deliveries showing the exact revision summary delivered, source channel, and `omittedCount`), **Notes** (server-side `?q=` search across keys/summaries/details/conditions/tags with `total` count, tag filter, progressive disclosure from summary to full detail, version history, links, corrections with `originalText`/`correctedBy`, localized kind/field labels, source pointers, and read-only terminal command builders via `GET /api/projects/<id>/command`), **Pending** (open proposals with customizable shell-quoted `?reason=` reject command and conflicts with `count` and note jump links), and **Health** (dedicated **Memory server config** row for `mcp.json`, installed hosts with copyable `fix` commands when unhealthy, uninstalled hosts collapsed under **Other supported integrations**, `opencode` MCP read from `opencode.json` and Claude Code/Codex/AGY MCP marked unchecked with terminal check commands, localized read-only doctor details, read-only notebook self-check, read-only `revoke` command builder with risk warning, and secondary **Export issue report** JSON download without note bodies).
+  - URL hash routing (`location.hash` + `hashchange`) with a top-bar **Refresh** button so browser back/forward, refresh, and multiple tabs stay independent, plus accessible `:focus-visible` outlines, wrapped command blocks, sticky desktop note detail, and mobile back-to-list navigation.
+  - Independent **Settings** view (`GET`/`PUT /api/settings`) persisted atomically to `~/.learning-scientist/ui-settings.json` (`language`, `theme`, `homePage`, `openLastProject`, `lastProject`, `recallBudgetBytes`, `tagTable`, `projects`) with trilingual UI (`zh-CN`, `zh-TW`, `en`), light/dark/system theme, before/after change preview, 64 KiB serialized file-size guard (`PUT` returns `400` without modifying disk if exceeded), and read-only fallback inside coding-agent environments (`PUT` returns `403`).
+  - **Windows command-line limitation**: POSIX shell quoting is not applied on Windows (`win32`); `/api/session` reports `copyableCommands: false`, `pending` / `command` return unescaped `args` arrays with `commands` / `command: null`, `health.hosts[].fix` is `null`, and the page renders itemized arguments with no copyable command strings or Copy buttons.
+- **Recall settings (`ui-settings.json`)**: optional global and per-project (`projects.<id>`) `recallBudgetBytes` (integer `2000`–`16000` or `null`, tighten-only: `min(existingBudget, setting)`) and `tagTable` (`false` removes tag tables on all recall paths; `true` or unset preserves original behavior). Read on every recall by CLI `recall`, MCP `ls_recall`, and Claude Code / Codex / AGY hooks without restarting or modifying host configs; missing, corrupted, or invalid files leave 0.5.0 output unchanged.
+  - Optional display-only translations sidecar (`<notebook-dir>/display-translations.json`, `schema: 1`) matched strictly by `revisionId`, labeled as translation with an instant toggle to view original text; original notes and recall never read or alter this file.
+  - Strictly read-only on all `GET` requests: never creates files or directories, never writes delivery receipts, never upgrades outdated SQLite schemas (reports them as `unavailable`), and never exposes note content for revoked projects.
+- **CLI `--help` / `-h` / `help`**: prints usage text (including `ui [--port <N>] [--no-open]`) to `stdout` with exit code `0`.
+
+### Changed
+
+- No storage schema change, no hook or MCP config content change, and zero new dependencies; default recall output (without `ui-settings.json` overrides) remains byte-for-byte identical to 0.5.0.
+
 ## 0.5.0 - 2026-12-20
 
 ### Added

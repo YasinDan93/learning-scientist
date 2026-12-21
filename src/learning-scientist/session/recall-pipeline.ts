@@ -24,8 +24,13 @@ import { recallTagsForPrompt } from "../extraction/recall-tags.ts";
 import { COMPACT_RECALL_DEFAULTS_LINE, formatHeaderClaimRef } from "../kernel.ts";
 import { syncCanonicalSha256, type WorkspaceObservation } from "../store/types.ts";
 import { readSuggestedPressure, type SuggestedPressureSummary } from "./consolidation.ts";
+import {
+  readRecallSettingsForWorkspace,
+  type EffectiveRecallSettings,
+} from "./recall-settings.ts";
 import { runKernelBackedHostTurn } from "./reopen-and-host-turn.ts";
 import type { StructuredPacketEntry } from "./sidecar.ts";
+import { currentLearningStorageConfig } from "./storage-locator.ts";
 import { openAuthorizedWorkspaceKernelReadOnly } from "./workspace-store.ts";
 
 export { COMPACT_RECALL_DEFAULTS_LINE };
@@ -1055,11 +1060,17 @@ function runMultiQueryRecallPipeline(
   input: RecallPipelineInput,
   queries: readonly RecallQueryItem[],
   nowMs: number,
+  userRecallSettings: EffectiveRecallSettings,
 ): RecallPipelineResult {
   const compact = input.compact === true;
   const textOnly = input.textOnly === true;
   const rawBudget = clampContextBudgetBytes(input.budgetBytes);
-  const budget = compact ? Math.min(MCP_RECALL_MAX_BYTES, rawBudget) : rawBudget;
+  const baseBudget = compact ? Math.min(MCP_RECALL_MAX_BYTES, rawBudget) : rawBudget;
+  const budget =
+    userRecallSettings.recallBudgetBytes !== null
+      ? Math.min(baseBudget, userRecallSettings.recallBudgetBytes)
+      : baseBudget;
+  const allowTagTable = userRecallSettings.tagTable;
 
   if (queries.length === 0 || queries.length > 8) {
     return buildFailureRecallResult("invalid_params", textOnly, budget);
@@ -1129,7 +1140,7 @@ function runMultiQueryRecallPipeline(
         turnId: `${prefix}:${hex}:q${qi + 1}`,
         deliveryId: `${deliveryId}:q${qi + 1}`,
         budgetBytes: compileBudget,
-        includeTagCatalogue: qi === 0,
+        includeTagCatalogue: allowTagTable && qi === 0,
         ...(compact ? { compactRender: true } : { includeSentMeta: true }),
         principal: input.principal,
         workspaceObservation: input.workspaceObservation,
@@ -1323,7 +1334,7 @@ function runMultiQueryRecallPipeline(
   }
 
   const allQueriesHit = missedQueryNumbers.length === 0;
-  const shouldIncludeTagTable = !allQueriesHit;
+  const shouldIncludeTagTable = allowTagTable && !allQueriesHit;
   const missNotice = formatMissedQueriesLine(missedQueryNumbers);
   const notFoundKeys = collectNotFoundKeys(expanded, expandedAll);
   const includeNotFound = textOnly;
@@ -1810,11 +1821,16 @@ function runMultiQueryRecallPipeline(
 function runExpandOnlyRecallPipeline(
   input: RecallPipelineInput,
   nowMs: number,
+  userRecallSettings: EffectiveRecallSettings,
 ): RecallPipelineResult {
   const compact = input.compact === true;
   const textOnly = input.textOnly === true;
   const rawBudget = clampContextBudgetBytes(input.budgetBytes);
-  const budget = compact ? Math.min(MCP_RECALL_MAX_BYTES, rawBudget) : rawBudget;
+  const baseBudget = compact ? Math.min(MCP_RECALL_MAX_BYTES, rawBudget) : rawBudget;
+  const budget =
+    userRecallSettings.recallBudgetBytes !== null
+      ? Math.min(baseBudget, userRecallSettings.recallBudgetBytes)
+      : baseBudget;
 
   const mergedExpandKeys: string[] = [];
   const seenExpandKeys = new Set<string>();
@@ -2198,8 +2214,17 @@ export function runRecallPipeline(input: RecallPipelineInput): RecallPipelineRes
   const nowMs = input.nowMs ?? Date.now();
   const compact = input.compact === true;
   const textOnly = input.textOnly === true;
+  const userRecallSettings = readRecallSettingsForWorkspace(
+    currentLearningStorageConfig().root,
+    input.workspace,
+  );
   const rawBudget = clampContextBudgetBytes(input.budgetBytes);
-  const budget = compact ? Math.min(MCP_RECALL_MAX_BYTES, rawBudget) : rawBudget;
+  const baseBudget = compact ? Math.min(MCP_RECALL_MAX_BYTES, rawBudget) : rawBudget;
+  const budget =
+    userRecallSettings.recallBudgetBytes !== null
+      ? Math.min(baseBudget, userRecallSettings.recallBudgetBytes)
+      : baseBudget;
+  const allowTagTable = userRecallSettings.tagTable;
 
   const gate = readOnlyGate({
     workspace: input.workspace,
@@ -2212,12 +2237,12 @@ export function runRecallPipeline(input: RecallPipelineInput): RecallPipelineRes
   }
 
   if (input.queries !== undefined) {
-    return runMultiQueryRecallPipeline(input, input.queries, nowMs);
+    return runMultiQueryRecallPipeline(input, input.queries, nowMs, userRecallSettings);
   }
 
   if (input.query === undefined) {
     if (input.expand !== undefined || (input.expandKeys !== undefined && input.expandKeys.length > 0)) {
-      return runExpandOnlyRecallPipeline(input, nowMs);
+      return runExpandOnlyRecallPipeline(input, nowMs, userRecallSettings);
     }
     return buildFailureRecallResult("invalid_params", textOnly, budget);
   }
@@ -2247,9 +2272,10 @@ export function runRecallPipeline(input: RecallPipelineInput): RecallPipelineRes
   const softOptionalBudgetBytes = compact
     ? Math.max(0, budget - defaultsReserve - pressureReserve)
     : undefined;
-  const softTagTableMaxBytes = compact
-    ? Math.min(MCP_RECALL_TAG_TABLE_MAX_BYTES, Math.floor(budget / 4))
-    : undefined;
+  const softTagTableMaxBytes =
+    compact && allowTagTable
+      ? Math.min(MCP_RECALL_TAG_TABLE_MAX_BYTES, Math.floor(budget / 4))
+      : undefined;
   const hex = randomBytes(16).toString("hex");
   const prefix = input.deliveryPrefix ?? "mcp";
   const deliveryId = `dlv-${prefix}-${hex}`;
@@ -2301,7 +2327,7 @@ export function runRecallPipeline(input: RecallPipelineInput): RecallPipelineRes
       budgetBytes: compileBudget,
       ...(softOptionalBudgetBytes !== undefined ? { softOptionalBudgetBytes } : {}),
       ...(softTagTableMaxBytes !== undefined ? { softTagTableMaxBytes } : {}),
-      includeTagCatalogue: true,
+      includeTagCatalogue: allowTagTable,
       ...(compact ? { compactRender: true } : {}),
       principal: input.principal,
       workspaceObservation: input.workspaceObservation,
@@ -2492,7 +2518,9 @@ export function runRecallPipeline(input: RecallPipelineInput): RecallPipelineRes
         tagCap,
         Math.max(0, budget - baseBytes - tagSepBefore - reservedForMore),
       );
-      const fittedTag = fitTagTable(ht.tagCatalogue, tagAvail, tagCap);
+      const fittedTag = allowTagTable
+        ? fitTagTable(ht.tagCatalogue, tagAvail, tagCap)
+        : { text: "", included: false, shownEntries: [] };
       const tagUsed = fittedTag.included
         ? Buffer.byteLength(fittedTag.text, "utf8") + tagSepBefore
         : 0;
@@ -2656,11 +2684,13 @@ export function runRecallPipeline(input: RecallPipelineInput): RecallPipelineRes
     }
     const emptyContextText = emptyContext.text;
     const emptyBytes = Buffer.byteLength(emptyContextText, "utf8");
-    const fittedTag = fitTagTable(
-      ht.tagCatalogue,
-      Math.max(0, budget - emptyBytes - 2),
-      TAG_CATALOGUE_MAX_BYTES,
-    );
+    const fittedTag = allowTagTable
+      ? fitTagTable(
+          ht.tagCatalogue,
+          Math.max(0, budget - emptyBytes - 2),
+          TAG_CATALOGUE_MAX_BYTES,
+        )
+      : { text: "", included: false, shownEntries: [] };
     const tagUsed = fittedTag.included ? Buffer.byteLength(fittedTag.text, "utf8") + 2 : 0;
     const fittedPressure = fitPressure(
       preSuggestedPressure,
@@ -2689,7 +2719,9 @@ export function runRecallPipeline(input: RecallPipelineInput): RecallPipelineRes
     if (contextBytes > budget) {
       return buildFailureRecallResult("context_budget_exceeded", textOnly, budget);
     }
-    const fitted = fitTagTable(ht.tagCatalogue, budget - contextBytes);
+    const fitted = allowTagTable
+      ? fitTagTable(ht.tagCatalogue, budget - contextBytes)
+      : { text: "", included: false, shownEntries: [] };
     const tableBytes = fitted.included ? Buffer.byteLength(fitted.text, "utf8") : 0;
     const remainingForPressure = budget - contextBytes - tableBytes;
     const suggested =
@@ -2729,7 +2761,9 @@ export function runRecallPipeline(input: RecallPipelineInput): RecallPipelineRes
   }
   const emptyContextText = emptyContext.text;
   const emptyBytes = Buffer.byteLength(emptyContextText, "utf8");
-  const fitted = fitTagTable(ht.tagCatalogue, Math.max(0, budget - emptyBytes - (emptyBytes > 0 ? 2 : 0)));
+  const fitted = allowTagTable
+    ? fitTagTable(ht.tagCatalogue, Math.max(0, budget - emptyBytes - (emptyBytes > 0 ? 2 : 0)))
+    : { text: "", included: false, shownEntries: [] };
   const tableBytes = fitted.included ? Buffer.byteLength(fitted.text, "utf8") : 0;
   const remainingForPressure = Math.max(
     0,

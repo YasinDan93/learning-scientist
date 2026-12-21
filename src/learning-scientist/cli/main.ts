@@ -52,8 +52,9 @@ import {
   MIN_AUDIT_MAX_BYTES,
   runTrimCommand,
 } from "./trim.ts";
+import { runUiCliForeground } from "../ui/server.ts";
 
-export const LEARNING_SCIENTIST_VERSION = "0.5.0";
+export const LEARNING_SCIENTIST_VERSION = "0.6.0";
 
 export interface LearningScientistCliInput {
   readonly argv: readonly string[];
@@ -95,6 +96,7 @@ const USAGE_TEXT = [
   "  review undo --workspace <W> --principal <P> --run <RUN> [--apply]",
   "  history --workspace <W> [--limit <N>]",
   "  recall --workspace <W> --principal <P> [--query <Q>] [--tags <T>] [--expand <K>]",
+  "  ui [--port <N>] [--no-open]",
   "  mcp --config <path> [--workspace <path>]",
   "  migrate --workspace <path>",
 ].join("\n") + "\n";
@@ -210,6 +212,13 @@ export function runLearningScientistCli(
       return usageError();
     }
     return { exitCode: 0, stdout: versionText(), stderr: "" };
+  }
+
+  if (cmd === "--help" || cmd === "-h" || cmd === "help") {
+    if (rest.length > 0) {
+      return usageError();
+    }
+    return { exitCode: 0, stdout: USAGE_TEXT, stderr: "" };
   }
 
   if (cmd === "update") {
@@ -786,6 +795,17 @@ function readTerminalConfirmationLine(prompt: string): string | null {
 
 function runMainProcess(): void {
   const argv = process.argv.slice(2);
+  if (argv[0] === "ui") {
+    void runUiCliForeground({
+      args: argv.slice(1),
+      env: process.env,
+      cwd: process.cwd(),
+      usageText: USAGE_TEXT,
+    }).then((code) => {
+      process.exitCode = code;
+    });
+    return;
+  }
   if (argv[0] === "mcp") {
     runLearningMcpBin(argv.slice(1));
     return;

@@ -21,7 +21,9 @@ import {
   RETRIEVED_NOTES_LINE_RESERVE_BYTES,
   runHookTurnWithTextSupplement,
 } from "../../session/recall-pipeline.ts";
+import { readRecallSettingsForWorkspace } from "../../session/recall-settings.ts";
 import { loadM2Sidecar } from "../../session/sidecar.ts";
+import { currentLearningStorageConfig } from "../../session/storage-locator.ts";
 import { openAuthorizedWorkspaceKernelReadOnly } from "../../session/workspace-store.ts";
 import { syncCanonicalSha256 } from "../../store/types.ts";
 import {
@@ -261,22 +263,37 @@ export function createCodexHookRuntime(binding: CodexHookRuntimeBinding): CodexH
         }
 
         // Step 7-12: Compile delivery-only host packet (W-3, W-4, W-5, W-6).
+        const userRecallSettings = readRecallSettingsForWorkspace(
+          currentLearningStorageConfig().root,
+          binding.workspace,
+        );
+        const effectiveContextBudget =
+          userRecallSettings.recallBudgetBytes !== null
+            ? Math.min(contextBudget, userRecallSettings.recallBudgetBytes)
+            : contextBudget;
+        const effectiveSoftBudget =
+          userRecallSettings.recallBudgetBytes !== null
+            ? Math.min(HOOK_SOFT_BUDGET_BYTES, userRecallSettings.recallBudgetBytes)
+            : HOOK_SOFT_BUDGET_BYTES;
+        const effectiveSoftTagTableMaxBytes =
+          effectiveSoftBudget < HOOK_SOFT_BUDGET_BYTES
+            ? Math.min(HOOK_SOFT_TAG_TABLE_MAX_BYTES, Math.floor(effectiveSoftBudget / 4))
+            : HOOK_SOFT_TAG_TABLE_MAX_BYTES;
         const prompt = parsed.event.prompt;
         const hasPrompt = prompt.trim().length > 0;
         const promptBytes = hasPrompt ? Buffer.byteLength(prompt, "utf8") : 0;
         const textPrefetchEnabled = binding.textPrefetch === true;
         const notesBudget = textPrefetchEnabled
-          ? Math.max(0, contextBudget - RETRIEVED_NOTES_LINE_RESERVE_BYTES)
-          : contextBudget;
+          ? Math.max(0, effectiveContextBudget - RETRIEVED_NOTES_LINE_RESERVE_BYTES)
+          : effectiveContextBudget;
         const compileBudgetBytes = notesBudget + (hasPrompt ? promptBytes + 1 : 0);
-        const softBudget = HOOK_SOFT_BUDGET_BYTES;
         const softNotesBudget = textPrefetchEnabled
-          ? Math.max(0, softBudget - RETRIEVED_NOTES_LINE_RESERVE_BYTES)
-          : softBudget;
+          ? Math.max(0, effectiveSoftBudget - RETRIEVED_NOTES_LINE_RESERVE_BYTES)
+          : effectiveSoftBudget;
         const tags = recallTagsForPrompt(prompt);
         const deliveryId = codexDeliveryId(sessionId, turnId);
 
-        const includeTagTable = binding.tagTable === true;
+        const includeTagTable = binding.tagTable === true && userRecallSettings.tagTable;
         const turnExec = runHookTurnWithTextSupplement(
           {
             workspace: binding.workspace,
@@ -288,7 +305,7 @@ export function createCodexHookRuntime(binding: CodexHookRuntimeBinding): CodexH
             ...(useSoftBudget
               ? {
                   softOptionalBudgetBytes: softNotesBudget,
-                  ...(includeTagTable ? { softTagTableMaxBytes: HOOK_SOFT_TAG_TABLE_MAX_BYTES } : {}),
+                  ...(includeTagTable ? { softTagTableMaxBytes: effectiveSoftTagTableMaxBytes } : {}),
                 }
               : {}),
             ...(includeTagTable ? { includeTagCatalogue: true } : {}),
@@ -329,14 +346,14 @@ export function createCodexHookRuntime(binding: CodexHookRuntimeBinding): CodexH
           .join("\n");
 
         // Step 10: Enforce clamped notes byte budget before composing optional tag table.
-        if (notesContext.length > 0 && Buffer.byteLength(notesContext, "utf8") > contextBudget) {
+        if (notesContext.length > 0 && Buffer.byteLength(notesContext, "utf8") > effectiveContextBudget) {
           return emptyTurnResult("context_too_large", "context_budget_exceeded", turnKey);
         }
 
         const composed = composeHookInjection({
           notesContext,
           tagCatalogue: ht.tagCatalogue,
-          budgetBytes: useSoftBudget ? softBudget : contextBudget,
+          budgetBytes: useSoftBudget ? effectiveSoftBudget : effectiveContextBudget,
           ...(useSoftBudget ? { tagTableMaxBytes: HOOK_SOFT_TAG_TABLE_MAX_BYTES } : {}),
           includeTagTable,
           ...(textPrefetchEnabled ? { includeRetrievedNotesLine: true } : {}),
@@ -350,7 +367,7 @@ export function createCodexHookRuntime(binding: CodexHookRuntimeBinding): CodexH
         if (composed.reason === "no_context") {
           return emptyTurnResult("no_context", "no_context", turnKey);
         }
-        if (Buffer.byteLength(composed.text, "utf8") > contextBudget) {
+        if (Buffer.byteLength(composed.text, "utf8") > effectiveContextBudget) {
           return emptyTurnResult("context_too_large", "context_budget_exceeded", turnKey);
         }
 

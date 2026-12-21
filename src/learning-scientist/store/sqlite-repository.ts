@@ -6505,4 +6505,183 @@ export class SqliteScientistRepository implements ScientistRepository {
       createdAt: nowMs,
     };
   }
+
+  // ---- Read-only project-wide queries (0.6.0 local UI) ----
+
+  listRevisionsByProject(projectNamespace: string): readonly NoteRevisionRecord[] {
+    const rows = this.db
+      .query(
+        `SELECT * FROM note_revisions
+         WHERE project_namespace = ?
+         ORDER BY created_at DESC, revision_id DESC`,
+      )
+      .all(projectNamespace) as NoteRevisionRow[];
+    return rows.map(mapRevisionRow);
+  }
+
+  listRevisionsByClaimKey(
+    projectNamespace: string,
+    claimKey: string,
+  ): readonly NoteRevisionRecord[] {
+    const rows = this.db
+      .query(
+        `SELECT * FROM note_revisions
+         WHERE project_namespace = ? AND claim_key = ?
+         ORDER BY created_at DESC, revision_id DESC`,
+      )
+      .all(projectNamespace, claimKey) as NoteRevisionRow[];
+    return rows.map(mapRevisionRow);
+  }
+
+  listLifecyclesByProject(
+    projectNamespace: string,
+  ): ReadonlyMap<string, RecallLifecycleRecord> {
+    const rows = this.db
+      .query(
+        `SELECT * FROM note_lifecycle
+         WHERE project_namespace = ?`,
+      )
+      .all(projectNamespace) as LifecycleRow[];
+    const map = new Map<string, RecallLifecycleRecord>();
+    for (let i = 0; i < rows.length; i += 1) {
+      const mapped = mapLifecycleRow(rows[i]!);
+      map.set(mapped.revisionId, mapped);
+    }
+    return map;
+  }
+
+  listDeliveryReceiptsByProject(
+    projectNamespace: string,
+    limit: number,
+  ): readonly DeliveryReceiptRecord[] {
+    const cap = Math.floor(limit);
+    if (!Number.isFinite(cap) || cap <= 0) {
+      return [];
+    }
+    const rows = this.db
+      .query(
+        `SELECT * FROM delivery_receipts
+         WHERE project_namespace = ?
+         ORDER BY created_at DESC, delivery_id DESC
+         LIMIT ?`,
+      )
+      .all(projectNamespace, cap) as DeliveryReceiptRow[];
+    return rows.map(mapDeliveryRow);
+  }
+
+  listOpenConflictsByProject(projectNamespace: string): readonly ConflictRecord[] {
+    const rows = this.db
+      .query(
+        `SELECT * FROM conflicts
+         WHERE project_namespace = ? AND status = 'open'
+         ORDER BY created_at DESC, conflict_id DESC`,
+      )
+      .all(projectNamespace) as ConflictRow[];
+    return rows.map(mapConflictRow);
+  }
+
+  listLinksForRevision(revisionId: string): readonly NoteLinkRecord[] {
+    const rows = this.db
+      .query(
+        `SELECT * FROM note_links
+         WHERE source_revision_id = ? OR target_revision_id = ?
+         ORDER BY created_at ASC, link_id ASC`,
+      )
+      .all(revisionId, revisionId) as NoteLinkRow[];
+    return rows.map(mapNoteLinkRow);
+  }
+
+  listLinksByProject(projectNamespace: string): readonly NoteLinkRecord[] {
+    const rows = this.db
+      .query(
+        `SELECT nl.* FROM note_links nl
+         INNER JOIN note_revisions nr ON nr.revision_id = nl.source_revision_id
+         WHERE nr.project_namespace = ?
+         ORDER BY nl.created_at ASC, nl.link_id ASC`,
+      )
+      .all(projectNamespace) as NoteLinkRow[];
+    return rows.map(mapNoteLinkRow);
+  }
+
+  getNoteUsageByProject(
+    projectNamespace: string,
+  ): ReadonlyMap<string, { readonly useCount: number; readonly lastUsedAt: number }> {
+    const rows = this.db
+      .query(
+        `SELECT nu.revision_id, nu.use_count, nu.last_used_at
+         FROM note_usage nu
+         INNER JOIN note_revisions nr ON nr.revision_id = nu.revision_id
+         WHERE nr.project_namespace = ?`,
+      )
+      .all(projectNamespace) as {
+      revision_id: string;
+      use_count: number;
+      last_used_at: number;
+    }[];
+    const map = new Map<string, { readonly useCount: number; readonly lastUsedAt: number }>();
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i]!;
+      map.set(row.revision_id, {
+        useCount: row.use_count,
+        lastUsedAt: row.last_used_at,
+      });
+    }
+    return map;
+  }
+
+  countDeliveriesByRevision(projectNamespace: string): ReadonlyMap<string, number> {
+    const rows = this.db
+      .query(
+        `SELECT manifest_json FROM delivery_receipts
+         WHERE project_namespace = ?`,
+      )
+      .all(projectNamespace) as { manifest_json: string }[];
+    const counts = new Map<string, number>();
+    for (let i = 0; i < rows.length; i += 1) {
+      try {
+        const parsed = JSON.parse(rows[i]!.manifest_json) as { revisionIds?: unknown };
+        if (!Array.isArray(parsed?.revisionIds)) continue;
+        const seenInReceipt = new Set<string>();
+        for (let j = 0; j < parsed.revisionIds.length; j += 1) {
+          const revId = parsed.revisionIds[j];
+          if (typeof revId === "string" && !seenInReceipt.has(revId)) {
+            seenInReceipt.add(revId);
+            counts.set(revId, (counts.get(revId) ?? 0) + 1);
+          }
+        }
+      } catch {
+        // Ignore malformed manifest JSON.
+      }
+    }
+    return counts;
+  }
+
+  getLastActivityTimestampByProject(projectNamespace: string): number | null {
+    let latest: number | null = null;
+    const consider = (ts: number | null | undefined): void => {
+      if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+        if (latest === null || ts > latest) {
+          latest = ts;
+        }
+      }
+    };
+    const revRow = this.db
+      .query("SELECT MAX(created_at) AS ts FROM note_revisions WHERE project_namespace = ?")
+      .get(projectNamespace) as { ts: number | null } | null;
+    consider(revRow?.ts);
+    const dlvRow = this.db
+      .query("SELECT MAX(created_at) AS ts FROM delivery_receipts WHERE project_namespace = ?")
+      .get(projectNamespace) as { ts: number | null } | null;
+    consider(dlvRow?.ts);
+    const corrRow = this.db
+      .query(
+        `SELECT MAX(nc.corrected_at) AS ts
+         FROM note_corrections nc
+         INNER JOIN note_revisions nr ON nr.revision_id = nc.revision_id
+         WHERE nr.project_namespace = ?`,
+      )
+      .get(projectNamespace) as { ts: number | null } | null;
+    consider(corrRow?.ts);
+    return latest;
+  }
 }
