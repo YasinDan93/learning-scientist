@@ -65,6 +65,7 @@ import {
   workspaceNamespaceFor,
   type SupportedHost,
 } from "./paths.ts";
+import { isStandaloneBinary, resolveNodeForJs } from "./node-resolve.ts";
 
 export interface InstallCommandInput {
   readonly host: SupportedHost;
@@ -89,6 +90,7 @@ export interface InstallMcpCommandInput {
   readonly forbiddenRoots?: readonly string[];
   readonly now?: () => number;
   readonly platform?: string;
+  readonly standalone?: boolean;
 }
 
 export interface UninstallCommandInput {
@@ -1253,12 +1255,26 @@ export function runInstallMcpCommand(input: InstallMcpCommandInput): CliCommandO
   }
 
   // N-3: bin_invalid (no path_unquotable check because MCP config does not pass through a shell)
-  const binPath =
-    input.bin !== undefined
-      ? input.bin
-      : effectivePlatform === "win32"
-        ? join(lsHome, "bin", "learning-scientist.exe")
-        : defaultBinaryPathFor(lsHome);
+  const isStandalone =
+    input.standalone !== undefined ? input.standalone : isStandaloneBinary();
+  let defaultBinPath: string;
+  if (effectivePlatform === "win32") {
+    if (isStandalone) {
+      defaultBinPath = join(lsHome, "bin", "learning-scientist.exe");
+    } else {
+      const winJsPath = join(lsHome, "bin", "cli.mjs");
+      let hasWinJs = false;
+      try {
+        hasWinJs = statSync(winJsPath).isFile();
+      } catch {
+        hasWinJs = false;
+      }
+      defaultBinPath = hasWinJs ? winJsPath : join(lsHome, "bin", "learning-scientist.exe");
+    }
+  } else {
+    defaultBinPath = defaultBinaryPathFor(lsHome);
+  }
+  const binPath = input.bin !== undefined ? input.bin : defaultBinPath;
   if (!isNonEmptyAbsolutePath(binPath)) {
     return commandError("install", "bin_invalid");
   }
@@ -1288,15 +1304,26 @@ export function runInstallMcpCommand(input: InstallMcpCommandInput): CliCommandO
     return mcpPlanErrorToOutput(mcpConfigPath, mcpPlan.error);
   }
 
-  const mcpArgs = ["mcp", "--config", mcpConfigPath, "--workspace", realWorkspace];
-  const mcpServerCommand = [binPath, ...mcpArgs];
+  const isJsEntry = binPath.toLowerCase().endsWith(".mjs");
+  let mcpCommand = binPath;
+  if (isJsEntry) {
+    const resolvedNode = resolveNodeForJs(input.env, effectivePlatform, isStandalone);
+    if (resolvedNode === null) {
+      return commandError("install", "node_not_found");
+    }
+    mcpCommand = resolvedNode;
+  }
+  const mcpArgs = isJsEntry
+    ? [binPath, "mcp", "--config", mcpConfigPath, "--workspace", realWorkspace]
+    : ["mcp", "--config", mcpConfigPath, "--workspace", realWorkspace];
+  const mcpServerCommand = [mcpCommand, ...mcpArgs];
   const includeEnv = hasLearningHomeOverride(input.env);
   const envBlock = { LEARNING_SCIENTIST_HOME: lsHome };
   const clientConfigs = {
     mcpServers: {
       mcpServers: {
         "learning-scientist": {
-          command: binPath,
+          command: mcpCommand,
           args: mcpArgs,
           ...(includeEnv ? { env: envBlock } : {}),
         },
@@ -1306,7 +1333,7 @@ export function runInstallMcpCommand(input: InstallMcpCommandInput): CliCommandO
       servers: {
         "learning-scientist": {
           type: "stdio",
-          command: binPath,
+          command: mcpCommand,
           args: mcpArgs,
           ...(includeEnv ? { env: envBlock } : {}),
         },
@@ -1326,7 +1353,7 @@ export function runInstallMcpCommand(input: InstallMcpCommandInput): CliCommandO
       toml:
         [
           "[mcp_servers.learning-scientist]",
-          `command = ${tomlBasicString(binPath)}`,
+          `command = ${tomlBasicString(mcpCommand)}`,
           `args = [${mcpArgs.map(tomlBasicString).join(", ")}]`,
           ...(includeEnv
             ? [

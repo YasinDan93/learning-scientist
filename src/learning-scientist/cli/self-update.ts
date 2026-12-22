@@ -25,6 +25,7 @@ import { isNonEmptyAbsolutePath } from "../host/codex/trusted-paths.ts";
 import type { CliCommandOutput } from "./install.ts";
 import { AGENT_ENV_MARKERS, type ConfirmFn } from "./memory.ts";
 import { resolveLearningHome, resolveUserHome } from "./paths.ts";
+import { isStandaloneBinary, isVirtualBunPath, resolveExecutableInPath, resolveNodeForJs } from "./node-resolve.ts";
 
 export interface UpdateCommandInput {
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -107,62 +108,6 @@ function buildChildEnv(
   return out;
 }
 
-function resolveExecutableInPath(
-  cmdName: string,
-  env: Readonly<Record<string, string | undefined>>,
-  platform: string,
-): string | null {
-  const rawPath =
-    platform === "win32"
-      ? (env.PATH ?? env.Path ?? "")
-      : (env.PATH ?? "");
-  if (rawPath.length === 0) {
-    return null;
-  }
-  const sep = platform === "win32" ? ";" : delimiter;
-  const dirs = rawPath.split(sep);
-  const winExts =
-    platform === "win32"
-      ? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
-          .split(";")
-          .map((e) => e.trim())
-          .filter((e) => e.length > 0)
-      : [""];
-
-  for (let i = 0; i < dirs.length; i += 1) {
-    const dir = dirs[i]!;
-    if (dir.length === 0) {
-      continue;
-    }
-    if (platform === "win32") {
-      const candidates: string[] = [join(dir, cmdName)];
-      for (let j = 0; j < winExts.length; j += 1) {
-        candidates.push(join(dir, `${cmdName}${winExts[j]!}`));
-      }
-      for (let j = 0; j < candidates.length; j += 1) {
-        const candidate = candidates[j]!;
-        try {
-          if (statSync(candidate).isFile()) {
-            return candidate;
-          }
-        } catch {
-          // Continue searching.
-        }
-      }
-    } else {
-      const candidate = join(dir, cmdName);
-      try {
-        const st = statSync(candidate);
-        if (st.isFile() && (st.mode & 0o111) !== 0) {
-          return candidate;
-        }
-      } catch {
-        // Continue searching.
-      }
-    }
-  }
-  return null;
-}
 
 interface SubprocessResult {
   readonly ok: boolean;
@@ -582,23 +527,10 @@ function installStableBinary(input: {
 
 // ---- Stable JS distribution placement (0.8.0 Spec §3) -----------------------------------------
 
-function isVirtualBunPath(filePath: string): boolean {
-  return (
-    filePath.startsWith("/$bunfs/") ||
-    filePath.includes("/$bunfs/") ||
-    filePath.includes("\\$bunfs\\") ||
-    filePath.includes("/~BUN/") ||
-    filePath.includes("\\~BUN\\")
-  );
-}
 
 function detectJsSelfScript(
   selfPath: string | undefined,
-  platform: string,
 ): string | null {
-  if (platform === "win32") {
-    return null;
-  }
   if (selfPath !== undefined && selfPath.length > 0) {
     return selfPath.toLowerCase().endsWith(".mjs") ? resolve(selfPath) : null;
   }
@@ -632,6 +564,39 @@ function stableJsBundlePathFor(lsHome: string): string {
   return join(lsHome, "bin", "cli.mjs");
 }
 
+function stableJsLauncherPathFor(lsHome: string, platform: string): string {
+  const name = platform === "win32" ? "learning-scientist.cmd" : "learning-scientist";
+  return join(lsHome, "bin", name);
+}
+
+function isCmdSafePath(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!;
+    if (
+      ch === "%" ||
+      ch === '"' ||
+      ch === "^" ||
+      ch === "&" ||
+      ch === "!" ||
+      ch === "\r" ||
+      ch === "\n" ||
+      ch === "\0"
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildWinCmdLauncherScript(nodePath: string, jsDestPath: string): string {
+  return (
+    [
+      "@echo off",
+      `"${nodePath}" --disable-warning=ExperimentalWarning "${jsDestPath}" %*`,
+    ].join("\r\n") + "\r\n"
+  );
+}
+
 function validateStableJsPaths(
   lsHome: string,
   stablePath: string,
@@ -655,7 +620,10 @@ function shellSingleQuote(value: string): string {
 function resolveLauncherNodePath(
   env: Readonly<Record<string, string | undefined>>,
   platform: string,
-): string {
+): string | null {
+  if (isStandaloneBinary()) {
+    return resolveNodeForJs(env, platform, true);
+  }
   const currentExec = process.execPath;
   const pathNode = resolveExecutableInPath("node", env, platform);
   if (pathNode !== null && isNonEmptyAbsolutePath(pathNode)) {
@@ -690,6 +658,7 @@ function writeAtomicPosixFile(input: {
   readonly bytes: Buffer;
   readonly mode: number;
   readonly destPath: string;
+  readonly platform: string;
   readonly validateBeforeRename: () => StablePathCheckResult;
 }): { readonly ok: true } | { readonly ok: false; readonly error: string } {
   const tmpPath = join(
@@ -716,7 +685,9 @@ function writeAtomicPosixFile(input: {
     }
     closeSync(fd);
     fd = null;
-    chmodSync(tmpPath, input.mode);
+    if (input.platform !== "win32") {
+      chmodSync(tmpPath, input.mode);
+    }
 
     const preRenameCheck = input.validateBeforeRename();
     if (!preRenameCheck.ok) {
@@ -809,7 +780,11 @@ function installStableJsDistribution(input: {
     if (!recheck.ok) {
       return { ok: false, error: recheck.error };
     }
-    if (existingLauncherStat !== null && (existingLauncherStat.mode & 0o111) === 0) {
+    if (
+      input.platform !== "win32" &&
+      existingLauncherStat !== null &&
+      (existingLauncherStat.mode & 0o111) === 0
+    ) {
       chmodSync(input.stablePath, 0o755);
     }
     return { ok: true, stablePath: input.stablePath, changed: false };
@@ -839,6 +814,7 @@ function installStableJsDistribution(input: {
       bytes: srcJsBytes,
       mode: 0o644,
       destPath: input.jsDestPath,
+      platform: input.platform,
       validateBeforeRename: validateBoth,
     });
     if (!jsWrite.ok) {
@@ -853,6 +829,7 @@ function installStableJsDistribution(input: {
       bytes: launcherBytes,
       mode: 0o755,
       destPath: input.stablePath,
+      platform: input.platform,
       validateBeforeRename: validateBoth,
     });
     if (!launcherWrite.ok) {
@@ -896,11 +873,12 @@ export function runSelfInstallCommand(input: SelfInstallCommandInput): CliComman
   }
   const stablePath = stableBinaryPathFor(lsHome, effectivePlatform);
   const expectedLine = `learning-scientist ${input.currentVersion}`;
-  const jsSelfScript = detectJsSelfScript(input.selfPath, effectivePlatform);
+  const jsSelfScript = detectJsSelfScript(input.selfPath);
 
   if (jsSelfScript !== null) {
+    const jsLauncherPath = stableJsLauncherPathFor(lsHome, effectivePlatform);
     const jsDestPath = stableJsBundlePathFor(lsHome);
-    const jsPathCheck = validateStableJsPaths(lsHome, stablePath, jsDestPath);
+    const jsPathCheck = validateStableJsPaths(lsHome, jsLauncherPath, jsDestPath);
     if (!jsPathCheck.ok) {
       return {
         exitCode: 1,
@@ -909,7 +887,26 @@ export function runSelfInstallCommand(input: SelfInstallCommandInput): CliComman
       };
     }
 
-    const srcProbe = probeJsScriptVersion(process.execPath, jsSelfScript, {
+    const nodePath = resolveLauncherNodePath(input.env, effectivePlatform);
+    if (nodePath === null) {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: "learning-scientist self-install: node_not_found\n",
+      };
+    }
+    if (
+      effectivePlatform === "win32" &&
+      (!isCmdSafePath(nodePath) || !isCmdSafePath(jsDestPath))
+    ) {
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: "learning-scientist self-install: path_unsupported_for_cmd\n",
+      };
+    }
+
+    const srcProbe = probeJsScriptVersion(nodePath, jsSelfScript, {
       env: input.env,
       platform: effectivePlatform,
     });
@@ -928,7 +925,7 @@ export function runSelfInstallCommand(input: SelfInstallCommandInput): CliComman
     if (!updateConfirmed) {
       const ans = promptConfirm(
         input.confirm!,
-        `Install learning-scientist to ${stablePath}? [y/N] `,
+        `Install learning-scientist to ${jsLauncherPath}? [y/N] `,
       );
       if (!isAffirmative(ans)) {
         return {
@@ -939,13 +936,18 @@ export function runSelfInstallCommand(input: SelfInstallCommandInput): CliComman
       }
     }
 
-    const oldVersion = readStableVersion(lsHome, stablePath, input.env, effectivePlatform);
-    const nodePath = resolveLauncherNodePath(input.env, effectivePlatform);
-    const launcherScript = buildPosixLauncherScript(nodePath, jsDestPath);
+    const oldVersion =
+      effectivePlatform === "win32"
+        ? "unknown"
+        : readStableVersion(lsHome, jsLauncherPath, input.env, effectivePlatform);
+    const launcherScript =
+      effectivePlatform === "win32"
+        ? buildWinCmdLauncherScript(nodePath, jsDestPath)
+        : buildPosixLauncherScript(nodePath, jsDestPath);
     const installed = installStableJsDistribution({
       selfScriptPath: jsSelfScript,
       lsHome,
-      stablePath,
+      stablePath: jsLauncherPath,
       jsDestPath,
       launcherScript,
       platform: effectivePlatform,
@@ -963,6 +965,21 @@ export function runSelfInstallCommand(input: SelfInstallCommandInput): CliComman
       `Current version: ${input.currentVersion}`,
       `Installed: ${installed.stablePath} (${installed.changed ? "updated" : "unchanged"})`,
     ];
+    if (effectivePlatform === "win32") {
+      const legacyExePath = stableBinaryPathFor(lsHome, "win32");
+      let hasLegacyExe = false;
+      try {
+        lstatSync(legacyExePath);
+        hasLegacyExe = true;
+      } catch {
+        hasLegacyExe = false;
+      }
+      if (hasLegacyExe) {
+        lines.push(
+          `Note: learning-scientist.exe at ${legacyExePath} is no longer updated; regenerate MCP client settings with: learning-scientist install --host mcp --workspace <W> --principal <P>`,
+        );
+      }
+    }
     return {
       exitCode: 0,
       stdout: `${lines.join("\n")}\n`,
@@ -1172,25 +1189,77 @@ export function runUpdateCommand(input: UpdateCommandInput): CliCommandOutput {
       stderr: "learning-scientist update: invalid storage home directory\n",
     };
   }
-  const stablePath = stableBinaryPathFor(lsHome, effectivePlatform);
-  const stablePathCheck = validateStableBinaryPaths(lsHome, stablePath);
-  if (!stablePathCheck.ok || !stablePathCheck.targetExists) {
-    return {
-      exitCode: 1,
-      stdout: selfInstallRes.stdout,
-      stderr: `learning-scientist update: installed binary verification failed at ${stablePath} (${stablePathCheck.ok ? "not found" : stablePathCheck.error})\n`,
-    };
+  let verifiedStablePath = stableBinaryPathFor(lsHome, effectivePlatform);
+  let stableProbe: VersionProbeResult;
+  if (effectivePlatform === "win32") {
+    const jsDestPath = stableJsBundlePathFor(lsHome);
+    const jsBundleCheck = validateStableBinaryPaths(lsHome, jsDestPath);
+    if (!jsBundleCheck.ok) {
+      return {
+        exitCode: 1,
+        stdout: selfInstallRes.stdout,
+        stderr: `learning-scientist update: installed binary verification failed at ${jsDestPath} (${jsBundleCheck.error})\n`,
+      };
+    }
+    if (jsBundleCheck.targetExists) {
+      const winCmdPath = stableJsLauncherPathFor(lsHome, effectivePlatform);
+      const cmdCheck = validateStableBinaryPaths(lsHome, winCmdPath);
+      if (!cmdCheck.ok || !cmdCheck.targetExists) {
+        return {
+          exitCode: 1,
+          stdout: selfInstallRes.stdout,
+          stderr: `learning-scientist update: installed binary verification failed at ${winCmdPath} (${cmdCheck.ok ? "not found" : cmdCheck.error})\n`,
+        };
+      }
+      verifiedStablePath = jsDestPath;
+      const nodePath = resolveNodeForJs(input.env, effectivePlatform);
+      if (nodePath === null) {
+        return {
+          exitCode: 1,
+          stdout: selfInstallRes.stdout,
+          stderr: "learning-scientist update: node_not_found\n",
+        };
+      }
+      stableProbe = probeJsScriptVersion(
+        nodePath,
+        jsDestPath,
+        { env: input.env, platform: effectivePlatform },
+      );
+    } else {
+      const stablePathCheck = validateStableBinaryPaths(lsHome, verifiedStablePath);
+      if (!stablePathCheck.ok || !stablePathCheck.targetExists) {
+        return {
+          exitCode: 1,
+          stdout: selfInstallRes.stdout,
+          stderr: `learning-scientist update: installed binary verification failed at ${verifiedStablePath} (${stablePathCheck.ok ? "not found" : stablePathCheck.error})\n`,
+        };
+      }
+      stableProbe = probeExecutableVersion(verifiedStablePath, {
+        env: input.env,
+        platform: effectivePlatform,
+        allowWinBatch: false,
+      });
+    }
+  } else {
+    const stablePathCheck = validateStableBinaryPaths(lsHome, verifiedStablePath);
+    if (!stablePathCheck.ok || !stablePathCheck.targetExists) {
+      return {
+        exitCode: 1,
+        stdout: selfInstallRes.stdout,
+        stderr: `learning-scientist update: installed binary verification failed at ${verifiedStablePath} (${stablePathCheck.ok ? "not found" : stablePathCheck.error})\n`,
+      };
+    }
+    stableProbe = probeExecutableVersion(verifiedStablePath, {
+      env: input.env,
+      platform: effectivePlatform,
+      allowWinBatch: false,
+    });
   }
-  const stableProbe = probeExecutableVersion(stablePath, {
-    env: input.env,
-    platform: effectivePlatform,
-    allowWinBatch: false,
-  });
   if (!stableProbe.ok) {
     return {
       exitCode: 1,
       stdout: selfInstallRes.stdout,
-      stderr: `learning-scientist update: installed binary at ${stablePath} failed version check (${stableProbe.detail})\n`,
+      stderr: `learning-scientist update: installed binary at ${verifiedStablePath} failed version check (${stableProbe.detail})\n`,
     };
   }
   const launcherProbe = probeExecutableVersion(launcherPath, {
@@ -1209,7 +1278,7 @@ export function runUpdateCommand(input: UpdateCommandInput): CliCommandOutput {
     return {
       exitCode: 1,
       stdout: selfInstallRes.stdout,
-      stderr: `learning-scientist update: installed binary at ${stablePath} reported "${stableProbe.firstLine}", expected "${launcherProbe.firstLine}"\n`,
+      stderr: `learning-scientist update: installed binary at ${verifiedStablePath} reported "${stableProbe.firstLine}", expected "${launcherProbe.firstLine}"\n`,
     };
   }
 

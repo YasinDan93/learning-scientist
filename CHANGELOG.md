@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0 - 2026-12-22
+
+### Changed
+
+- npm now publishes a single pure JavaScript package (`learning-scientist`, Node.js >= 22.18) across macOS, Linux, and Windows; `learning-scientist-windows-x64` and `optionalDependencies` are removed. Standalone binaries (including Windows `.exe`) continue to be published on GitHub Releases.
+- On Windows, `self-install` from the JS distribution writes `%LS_HOME%\bin\cli.mjs` and a CRLF `%LS_HOME%\bin\learning-scientist.cmd` launcher (refusing cmd-unsafe paths with `path_unsupported_for_cmd` before writing). Any existing `learning-scientist.exe` is left untouched and noted as no longer updated.
+- `install --host mcp` launches `.mjs` targets through Node (`process.execPath`) across all client config formats (`mcpServers`, `vscode`, `opencode`, `grok`), and defaults to `%LS_HOME%\bin\cli.mjs` on Windows when present.
+
 ## 0.8.1 - 2026-12-22
 
 ### Fixed

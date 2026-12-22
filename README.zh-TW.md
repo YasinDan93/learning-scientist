@@ -60,10 +60,11 @@ learning-scientist self-install   # 安裝到 ~/.learning-scientist/bin/learning
 learning-scientist update         # 日後升級
 ```
 
-- **Node.js 要求（macOS / Linux 的 npm 安裝）**：`npm install -g learning-scientist` 在 macOS/Linux 上為純 JS 發行（零依賴、不含任何 npm 安裝腳本），需要 **Node.js `>= 22.18`**。若本機沒有 Node.js（或版本低於 22.18），請改用下方 **GitHub Releases** 發布的單檔二進位（各平台單檔二進位照舊發布）。Windows 上則透過 `optionalDependencies` 安裝 `learning-scientist-windows-x64` 二進位套件。
-- `learning-scientist self-install`（須在自己的互動式終端執行）在 macOS/Linux 上從 npm 安裝時，會原子寫入 `~/.learning-scientist/bin/cli.mjs` 與固定位置啟動腳本 `~/.learning-scientist/bin/learning-scientist`（Windows 為 `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`）；單檔二進位仍直接原子複製到固定位置。
-- **接入步驟**：完成 `self-install` 後，依下方「方式一（僅 MCP 模式）」或「方式二（宿主鉤子）」執行既有 `learning-scientist install` 命令並指定 `--bin ~/.learning-scientist/bin/learning-scientist`（Windows 為 `--bin %USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`）；MCP 服務登記與規則文本（`templates/mcp/` 與 `templates/mcp/rules.md`）沿用 0.4.1 的手動方式設定。
-- `learning-scientist update` 經確認後執行 `npm install -g learning-scientist@latest`，再由新版本執行 `self-install` 原子替換 `~/.learning-scientist/bin/learning-scientist`；升級前後所有鉤子、外掛與 MCP 設定逐位元組不變，無需重裝或重新信任（從 0.7.x 升級亦同）。Windows 上的 `update` 同時依賴 npm 上已發布 `learning-scientist-windows-x64`。
+- **Node.js 要求（三平台 npm 安裝）**：`npm install -g learning-scientist` 在 macOS、Linux、Windows 上均為單一純 JS 套件（零依賴、不含任何 npm 安裝腳本），三個系統都需要 **Node.js `>= 22.18`**。若本機沒有 Node.js（或版本低於 22.18），請改用下方 **GitHub Releases** 發布的單檔二進位（各平台單檔二進位含 Windows `.exe` 照舊發布）。
+- `learning-scientist self-install`（須在自己的互動式終端執行）從 npm 安裝時會原子寫入 `cli.mjs` 與固定位置啟動腳本：macOS/Linux 為 `~/.learning-scientist/bin/learning-scientist`，Windows 為 `%USERPROFILE%\.learning-scientist\bin\learning-scientist.cmd`（與同目錄 `cli.mjs`）；單檔二進位仍直接原子複製到固定位置（Windows 為 `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`）。
+- **接入步驟**：完成 `self-install` 後，依下方「方式一（僅 MCP 模式）」或「方式二（宿主鉤子，僅 macOS/Linux；Windows 僅支援 MCP）」執行 `learning-scientist install`：macOS/Linux 可指定 `--bin ~/.learning-scientist/bin/learning-scientist`，Windows 執行 `learning-scientist install --host mcp` 時若 `%USERPROFILE%\.learning-scientist\bin\cli.mjs` 存在會自動使用它（否則仍用 `learning-scientist.exe`）；MCP 服務登記與規則文本（`templates/mcp/` 與 `templates/mcp/rules.md`）沿用 0.4.1 的手動方式設定。
+- `learning-scientist update` 經確認後執行 `npm install -g learning-scientist@latest`，再由新版本執行 `self-install` 原子替換已安裝的啟動腳本與 `cli.mjs`；macOS/Linux 上升級前後所有鉤子、外掛與 MCP 設定逐位元組不變，無需重裝或重新信任（從 0.7.x / 0.8.x 升級亦同）。
+- **Windows 舊版 npm 升級說明**：Windows 上若先前透過舊版 npm 安裝且 MCP 用戶端設定指向 `learning-scientist.exe`，升級後該 `.exe` 會停留在 0.8.x 且不再更新；請執行 `learning-scientist self-install`，再依 `learning-scientist install --host mcp --workspace <W> --principal <P>` 的輸出重新填寫用戶端設定。Windows 仍僅支援 MCP，不支援鉤子。
 - **Linux 說明**：請將 Node（`>= 22.18`）、npm 與所用程式設計工具安裝於同一個 Linux 環境，並將專案與筆記本放在 Linux 原生檔案系統，不要放在共用資料夾或 `/mnt/c`（SQLite WAL 在跨系統掛載上不可靠）。Linux 鉤子目前僅有自動化測試，尚未用真實工具驗證。
 
 ### 單檔二進位（GitHub Releases，無需 Node）或從原始碼執行
@@ -301,17 +302,17 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
 ```
 
 - **資料存放位置**（預設位於 `~/.learning-scientist`，若設定 `LEARNING_SCIENTIST_HOME` 則取該路徑）：
-  - `bin/`：由 `self-install` 放置的固定位置啟動腳本與 `cli.mjs`（macOS/Linux npm JS 安裝）或單檔可執行檔
+  - `bin/`：由 `self-install` 放置的固定位置啟動腳本（Windows 為 `learning-scientist.cmd`）與 `cli.mjs`（npm JS 安裝）或單檔可執行檔
   - `config/`：各工作區鉤子設定與 `mcp.json`
   - `logs/`：最小鉤子與 CLI 稽核日誌（不含提示詞、命令、輸出與筆記正文）
   - `state/`：AGY 會話游標與指紋狀態
   - `workspaces/`：外置 SQLite 筆記本與附屬狀態檔案（`~/.learning-scientist/workspaces/`）
   - `ui-settings.json`：選用的本機頁面介面與召回設定（`language`、`theme`、`homePage`、`openLastProject`、`lastProject`、`noteLanguages`、`recallBudgetBytes`、`tagTable`、`projects`）
 
-## 已知限制（v0.8.1）
+## 已知限制（v0.9.0）
 
 - **Linux 鉤子尚未用真實工具驗證**：Linux 上的宿主鉤子目前僅有自動化測試，尚未於真實 Linux 環境用真實 Claude Code、Codex 或 AGY 驗證。
-- **`update` 依賴 npm 套件已發布**：`learning-scientist update` 依賴 npm 上已發布主套件 `learning-scientist`（Windows 還須已發布 `learning-scientist-windows-x64`）。
+- **`update` 依賴 npm 套件已發布**：`learning-scientist update` 依賴 npm 上已發布主套件 `learning-scientist`。
 
 - **並行寫入時的短暫鎖等待報錯**：另一個程序持有筆記本寫鎖超過約 1.6 秒時，並行呼叫可能回報 `storage_unavailable` 或 `busy_exhausted`；筆記本沒有問題，重試即可。
 

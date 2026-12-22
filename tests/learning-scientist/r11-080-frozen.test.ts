@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
   symlinkSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -132,20 +132,17 @@ describe.if(posix)("0.8.0 JS distribution", () => {
 });
 
 describe("0.8.0 npm packages", () => {
-  test("7 main package carries the JS; only Windows stays a platform package", () => {
-    const bins = join(tmp, "bins");
+  test("7 the main package carries the JS and is the only package", () => {
     const out = join(tmp, "pkg");
-    mkdirSync(bins);
-    writeFileSync(join(bins, `learning-scientist-${LEARNING_SCIENTIST_VERSION}-windows-x64.exe`), "exe");
-    const r = spawnSync("node", [join(npmRoot, "npm/build-packages.mjs"), "--binaries", bins, "--js", bundle, "--out", out], { encoding: "utf8" });
+    const r = spawnSync("node", [join(npmRoot, "npm/build-packages.mjs"), "--js", bundle, "--out", out], { encoding: "utf8" });
     expect(r.status).toBe(0);
     const main = JSON.parse(readFileSync(join(out, "learning-scientist", "package.json"), "utf8"));
-    expect(main.optionalDependencies).toEqual({ "learning-scientist-windows-x64": LEARNING_SCIENTIST_VERSION });
+    expect(main.optionalDependencies).toBeUndefined();
     expect(main.engines).toEqual({ node: ">=22.18" });
     expect(main.files).toContain("dist/cli.mjs");
     expect(main.scripts).toBeUndefined();
     expect(main.dependencies).toBeUndefined();
-    expect(existsSync(join(out, "learning-scientist-darwin-arm64"))).toBe(false);
+    expect(readdirSync(out)).toEqual(["learning-scientist"]);
     const v = spawnSync("node", [join(out, "learning-scientist", "bin", "learning-scientist.cjs"), "--version"], { encoding: "utf8" });
     if (posix) {
       expect(v.status).toBe(0);
