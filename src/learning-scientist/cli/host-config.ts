@@ -5,6 +5,7 @@
 import {
   hasOpencodePluginOwnershipMarker,
   inspectOpencodePlugin,
+  type OpencodePluginApiVersion,
 } from "../host/opencode/plugin-template.ts";
 import { checkJsonPreservation, type JsonAstNode } from "./fs-write.ts";
 import type { SupportedHost } from "./paths.ts";
@@ -818,6 +819,13 @@ function removeOpencodePluginConfig(rawText: string | null): HostConfigTransform
     return { ok: true, nextText: rawText, change: "unchanged" };
   }
   return { ok: true, nextText: null, change: "removed" };
+}
+
+export function inspectRegisteredOpencodePlugin(
+  rawText: string,
+  expectedHookConfigPath: string,
+): { readonly binPath: string; readonly apiVersion: OpencodePluginApiVersion | null } | null {
+  return inspectOpencodePlugin(rawText, expectedHookConfigPath);
 }
 
 export function findRegisteredOpencodeBinary(

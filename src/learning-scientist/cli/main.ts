@@ -60,7 +60,7 @@ import {
 } from "./trim.ts";
 import { runUiCliForeground } from "../ui/server.ts";
 
-export const LEARNING_SCIENTIST_VERSION = "0.9.0";
+export const LEARNING_SCIENTIST_VERSION = "0.9.1";
 
 export interface LearningScientistCliInput {
   readonly argv: readonly string[];

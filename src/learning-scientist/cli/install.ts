@@ -35,7 +35,12 @@ import {
 } from "../host/codex/trusted-paths.ts";
 import { assessCodexVersion } from "../host/codex/version-matrix.ts";
 import { loadOpencodeHookConfig } from "../host/opencode/hook-entry.ts";
-import { renderOpencodePlugin } from "../host/opencode/plugin-template.ts";
+import {
+  detectOpencodePluginApiVersion,
+  hasOpencodePluginOwnershipMarker,
+  renderOpencodePlugin,
+  type OpencodePluginApiVersion,
+} from "../host/opencode/plugin-template.ts";
 import { trustedStorageRoot } from "../session/storage-locator.ts";
 import {
   atomicWriteFile,
@@ -1349,6 +1354,17 @@ export function runInstallMcpCommand(input: InstallMcpCommandInput): CliCommandO
         },
       },
     },
+    opencodeV2: {
+      mcp: {
+        servers: {
+          "learning-scientist": {
+            type: "local",
+            command: mcpServerCommand,
+            ...(includeEnv ? { environment: envBlock } : {}),
+          },
+        },
+      },
+    },
     grok: {
       toml:
         [
@@ -1466,6 +1482,31 @@ export function runInstallMcpCommand(input: InstallMcpCommandInput): CliCommandO
   };
 }
 
+function resolveOpencodePluginRenderOptions(input: {
+  readonly existingHostText: string | null;
+  readonly hookConfig: Readonly<Record<string, unknown>>;
+}): {
+  readonly effectiveVersion?: string;
+  readonly apiVersion?: OpencodePluginApiVersion;
+  readonly undeclaredKeepingV1: boolean;
+} {
+  const effectiveVersion =
+    typeof input.hookConfig.opencodeVersion === "string"
+      ? input.hookConfig.opencodeVersion
+      : undefined;
+  if (effectiveVersion !== undefined) {
+    return { effectiveVersion, undeclaredKeepingV1: false };
+  }
+  const isExistingManagedV1 =
+    input.existingHostText !== null &&
+    hasOpencodePluginOwnershipMarker(input.existingHostText) &&
+    detectOpencodePluginApiVersion(input.existingHostText) === 1;
+  if (isExistingManagedV1) {
+    return { apiVersion: 1, undeclaredKeepingV1: true };
+  }
+  return { apiVersion: 2, undeclaredKeepingV1: false };
+}
+
 export function runInstallCommand(input: InstallCommandInput): CliCommandOutput {
   // N-4: Refuse hook installation on Windows before any other validation or writes.
   const effectivePlatform = input.platform !== undefined ? input.platform : process.platform;
@@ -1581,13 +1622,22 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
   }
 
   // I-2.7: path_unquotable (OpenCode spawns via argv array without shell)
-  const opencodePluginText =
+  const renderOpencodeForPlan = (opts: {
+    readonly effectiveVersion?: string;
+    readonly apiVersion?: OpencodePluginApiVersion;
+  }): string =>
+    renderOpencodePlugin({
+      binPath,
+      hookConfigPath,
+      ...(hasLearningHomeOverride(input.env) ? { lsHome } : {}),
+      ...(opts.effectiveVersion !== undefined ? { hostVersion: opts.effectiveVersion } : {}),
+      ...(opts.apiVersion !== undefined ? { apiVersion: opts.apiVersion } : {}),
+    });
+  const initialOpencodePluginText =
     input.host === "opencode"
-      ? renderOpencodePlugin({
-          binPath,
-          hookConfigPath,
-          ...(hasLearningHomeOverride(input.env) ? { lsHome } : {}),
-        })
+      ? renderOpencodeForPlan(
+          hostVersion !== undefined ? { effectiveVersion: hostVersion } : {},
+        )
       : undefined;
   const builtCmds =
     input.host === "opencode"
@@ -1626,14 +1676,14 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
     hookConfigPath,
     env: input.env,
   });
-  const merged = mergeHostConfig({
+  let merged = mergeHostConfig({
     host: input.host,
     rawText: hostRead.content,
     ns,
     commands: builtCmds.commands,
     marker: builtCmds.marker,
     ownedCommands,
-    ...(opencodePluginText !== undefined ? { pluginContent: opencodePluginText } : {}),
+    ...(initialOpencodePluginText !== undefined ? { pluginContent: initialOpencodePluginText } : {}),
   });
   if (!merged.ok) {
     if (merged.error === "host_config_unfaithful_json") {
@@ -1667,6 +1717,29 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
     return hookPlanErrorToOutput(hookConfigPath, hookPlan.error, hookPlan.missingAgyDataDir);
   }
   const hookConfig = hookPlan.hookConfig;
+  let opencodeUndeclaredKeepingV1 = false;
+  if (input.host === "opencode") {
+    const opencodePlan = resolveOpencodePluginRenderOptions({
+      existingHostText: hostRead.content,
+      hookConfig,
+    });
+    opencodeUndeclaredKeepingV1 = opencodePlan.undeclaredKeepingV1;
+    if (opencodePlan.effectiveVersion !== hostVersion || opencodePlan.apiVersion !== undefined) {
+      const resolvedMerged = mergeHostConfig({
+        host: input.host,
+        rawText: hostRead.content,
+        ns,
+        commands: builtCmds.commands,
+        marker: builtCmds.marker,
+        ownedCommands,
+        pluginContent: renderOpencodeForPlan(opencodePlan),
+      });
+      if (!resolvedMerged.ok) {
+        return commandError("install", resolvedMerged.error);
+      }
+      merged = resolvedMerged;
+    }
+  }
 
   const notes: string[] = [];
   if (!binExists) {
@@ -1674,6 +1747,9 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
   }
   if (input.host === "codex") {
     notes.push("codex_trust_required");
+  }
+  if (opencodeUndeclaredKeepingV1) {
+    notes.push("opencode_host_version_undeclared");
   }
 
   const mcpServerCommand = [binPath, "mcp", "--config", mcpConfigPath];
@@ -1770,14 +1846,16 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
       hookConfigPath,
       env: input.env,
     });
-    const liveMerged = mergeHostConfig({
+    let liveMerged = mergeHostConfig({
       host: input.host,
       rawText: hostRead.content,
       ns,
       commands: builtCmds.commands,
       marker: builtCmds.marker,
       ownedCommands: liveOwnedCommands,
-      ...(opencodePluginText !== undefined ? { pluginContent: opencodePluginText } : {}),
+      ...(initialOpencodePluginText !== undefined
+        ? { pluginContent: initialOpencodePluginText }
+        : {}),
     });
     if (!liveMerged.ok) {
       if (liveMerged.error === "host_config_unfaithful_json") {
@@ -1817,6 +1895,32 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
       );
     }
     appliedHookConfig = liveHookPlan.hookConfig;
+
+    if (input.host === "opencode") {
+      const liveOpencodePlan = resolveOpencodePluginRenderOptions({
+        existingHostText: hostRead.content,
+        hookConfig: appliedHookConfig,
+      });
+      if (
+        liveOpencodePlan.effectiveVersion !== hostVersion ||
+        liveOpencodePlan.apiVersion !== undefined
+      ) {
+        const resolvedLiveMerged = mergeHostConfig({
+          host: input.host,
+          rawText: hostRead.content,
+          ns,
+          commands: builtCmds.commands,
+          marker: builtCmds.marker,
+          ownedCommands: liveOwnedCommands,
+          pluginContent: renderOpencodeForPlan(liveOpencodePlan),
+        });
+        if (!resolvedLiveMerged.ok) {
+          return commandError("install", resolvedLiveMerged.error);
+        }
+        liveMerged = resolvedLiveMerged;
+        appliedHostConfigChange = liveMerged.change;
+      }
+    }
 
     // Step 4: Create remaining private dirs, snapshot and write hook config, verify via loader.
     ensurePrivateDir(join(lsHome, "logs"));

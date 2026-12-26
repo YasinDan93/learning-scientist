@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.1 - 2026-12-26
+
+### Fixed
+
+- **OpenCode 2.x hooks**: v0.9.0 generated only the OpenCode 1.x function-export plugin, which failed to load on OpenCode 2.x so hooks never triggered. `install --host opencode` now determines the OpenCode version in order: (1) CLI `--host-version`, (2) `opencodeVersion` in the existing hook config, (3) neither declared—if neither is declared and the workspace already has a managed 1.x plugin, it keeps 1.x (`notes` includes `opencode_host_version_undeclared`); otherwise it generates the 2.x plugin (`export default { id: "learning-scientist", async setup(ctx) }`) using `ctx.session.hook("prompt" | "context")` and `ctx.tool.hook("execute.after")` (session map capped at 256; per-session delivered text capped at 32 KiB, dropping oldest; prompt order preserved and same `messageID` delivered once per session; late results for evicted/rebuilt sessions dropped). Major `< 2` keeps 1.x unchanged; major `>= 2` writes 2.x.
+- **Upgrading from 0.9.0 without a declared version on OpenCode 2.x**: users who installed in v0.9.0 without `--host-version` and are now using OpenCode 2.x **must** pass `--host-version` (for example `--host-version 2.6.7`) when reinstalling `learning-scientist install --host opencode --workspace <W> --principal <P> --host-version 2.6.7 --apply`, otherwise `install` keeps the existing 1.x plugin.
+
+### Added
+
+- `doctor` checks whether the installed OpenCode plugin API matches the major version declared in the hook config: when `opencodeVersion` is declared and mismatches, it exits non-zero with `opencode_plugin_api_mismatch` and the reinstall command; when undeclared, it does not report a mismatch and keeps 1.x healthy (`exitCode: 0`) with `opencode_host_version_undeclared`, the plugin API shape, and guidance to check `opencode --version` first before reinstalling with `--host-version`.
+- `install --host mcp` adds `clientConfigs.opencodeV2` (`{ mcp: { servers: { "learning-scientist": { type: "local", command, environment? } } } }`) while keeping `clientConfigs.opencode` unchanged.
+
 ## 0.9.0 - 2026-12-22
 
 ### Changed

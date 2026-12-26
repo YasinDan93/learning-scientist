@@ -44,7 +44,7 @@ process.stdout.write(r.stdout); process.exit(r.exitCode);
     cli(["remember", "--workspace", ws, "--principal", "owner", "--key", "rule.release", "--summary", HEADLINE, "--tags", "release", "--apply"]);
   }
   const plugin = join(ws, ".opencode", "plugins", "learning-scientist.js");
-  const install = (apply = true) => raw(["install", "--host", "opencode", "--workspace", ws, "--principal", "owner", "--bin", bin, ...(apply ? ["--apply"] : [])]);
+  const install = (apply = true) => raw(["install", "--host", "opencode", "--workspace", ws, "--principal", "owner", "--host-version", "1.19.5", "--bin", bin, ...(apply ? ["--apply"] : [])]);
   const uninstall = () => raw(["uninstall", "--host", "opencode", "--workspace", ws, "--apply"]);
   const receipts = () => withLearningStorage({ root: lsHome, forbiddenRoots: [fake] }, () => loadM2Sidecar(ws).executionReceipts ?? []);
   return { base, codexHome, home, ws, fake, lsHome, env, raw, cli, bin, plugin, install, uninstall, receipts };

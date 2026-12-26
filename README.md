@@ -28,7 +28,7 @@ It stores verified project rules, decisions, execution receipts, and worked-erro
 
 - **Local only**: runs completely on your machine and uploads nothing.
 - **No reading by default**: blank workspaces are never provisioned or read automatically by hooks, `doctor`, or `proposals list`.
-- **AGY exception**: once you install the AGY hook for a workspace, on every turn after the first in a conversation the hook reads that conversation's transcript from the AGY data directory even if the workspace is blank or revoked; anything read while unauthorized is never saved, never injected, and never imported retroactively if you authorize later (see [Known Limitations](#known-limitations-v060)).
+- **AGY exception**: once you install the AGY hook for a workspace, on every turn after the first in a conversation the hook reads that conversation's transcript from the AGY data directory even if the workspace is blank or revoked; anything read while unauthorized is never saved, never injected, and never imported retroactively if you authorize later (see [Known Limitations](#known-limitations-v091)).
 - **Explicit folder authorization**: each workspace requires an explicit owner grant (created on your first confirmed `learning-scientist remember`) before memory is written or injected.
 - **Zero telemetry**: no background network calls, no automatic update checks, and no external model calls. `learning-scientist update` is the only command that accesses the network (the npm registry, only when you run and confirm it manually).
 
@@ -64,6 +64,7 @@ learning-scientist update         # upgrade later
 - `learning-scientist self-install` (run in your own interactive terminal) atomically places `~/.learning-scientist/bin/cli.mjs` and the `~/.learning-scientist/bin/learning-scientist` launcher on macOS/Linux (Windows: `%USERPROFILE%\.learning-scientist\bin\cli.mjs` and `%USERPROFILE%\.learning-scientist\bin\learning-scientist.cmd`). Standalone binaries continue to copy themselves directly to `~/.learning-scientist/bin/learning-scientist` (Windows: `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`).
 - **Next steps after `self-install`**: follow Option A (MCP-only) or Option B (host hooks, macOS/Linux only; Windows supports MCP only) below—on macOS/Linux pass `--bin ~/.learning-scientist/bin/learning-scientist`, and on Windows `learning-scientist install --host mcp` automatically defaults to `%USERPROFILE%\.learning-scientist\bin\cli.mjs` when present (otherwise `learning-scientist.exe`)—then configure your host's MCP server registration and copy `templates/mcp/rules.md` into your client/project rules manually (same as 0.4.1).
 - `learning-scientist update` asks for confirmation, runs `npm install -g learning-scientist@latest`, and atomically updates the installed launcher and `cli.mjs` (`self-install`). On macOS/Linux, existing hook, plugin, and MCP configs stay byte-for-byte unchanged, so tools do not need to be re-installed or re-trusted (including when upgrading from 0.7.x / 0.8.x).
+- **OpenCode 2.x exception (upgrading from 0.9.0 without `--host-version`)**: v0.9.0 only wrote the OpenCode 1.x plugin, so hooks did not load or trigger on OpenCode 2.x. If you installed in 0.9.0 without `--host-version` and are now using OpenCode 2.x, after upgrading to v0.9.1 you **must** pass `--host-version` when reinstalling (for example `learning-scientist install --host opencode --workspace <W> --principal <P> --host-version 2.6.7 --apply`); otherwise `install` keeps the existing managed 1.x plugin (`opencode_host_version_undeclared`).
 - **Upgrading on Windows from 0.8.x npm installs**: if you previously installed via npm on Windows and your MCP client configuration points to `learning-scientist.exe`, upgrading leaves that `.exe` untouched at 0.8.x and no longer updates it. Run `learning-scientist self-install`, then run `learning-scientist install --host mcp --workspace <W> --principal <P>` and update your MCP client settings with the generated output. Windows still supports MCP mode only (hooks are not supported).
 - **Linux notes**: install Node (`>= 22.18`), npm, and your coding tools inside the same Linux environment, and keep projects and notebooks on Linux's native filesystem rather than shared folders or `/mnt/c` (SQLite WAL is unreliable on cross-OS mounts). Linux hooks have not yet been verified with real tools (automated tests only so far).
 
@@ -79,7 +80,7 @@ learning-scientist update         # upgrade later
 
 ### Option A: MCP-Only Setup (macOS, Linux, Windows)
 
-Use `learning-scientist install --host mcp` to register a workspace in `mcp.json` and print ready-to-paste client configs (`mcpServers`, `vscode`, `opencode`, and `grok`) without touching any host hook configuration:
+Use `learning-scientist install --host mcp` to register a workspace in `mcp.json` and print ready-to-paste client configs (`mcpServers`, `vscode`, `opencode`, `opencodeV2`, and `grok`) without touching any host hook configuration:
 
 1. Preview first (writes zero files), then apply with `--apply`:
 
@@ -95,7 +96,7 @@ learning-scientist install --host mcp --workspace /abs/path/to/project --princip
 .\learning-scientist.exe install --host mcp --workspace C:\path\to\project --principal owner --bin C:\path\to\learning-scientist.exe --apply
 ```
 
-2. Paste the matching entry from `clientConfigs` (`mcpServers`, `vscode`, `opencode`, or `grok.toml` for `~/.grok/config.toml`) into your MCP client configuration (also add the recall prompt from `templates/mcp/rules.md`; for **Grok Build**, add a line in your project rules such as "Before starting a task, check project memory with the memory tool first.").
+2. Paste the matching entry from `clientConfigs` (`mcpServers`, `vscode`, `opencode`, `opencodeV2`, or `grok.toml` for `~/.grok/config.toml`) into your MCP client configuration (also add the recall prompt from `templates/mcp/rules.md`; for **Grok Build**, add a line in your project rules such as "Before starting a task, check project memory with the memory tool first.").
 3. Authorize the workspace and write your first verified rule in your own interactive terminal (`remember --apply`, then type `yes`):
 
 ```powershell
@@ -130,7 +131,8 @@ learning-scientist install \
 ```
 
 - **Codex**: after `learning-scientist install --host codex ... --apply`, you must manually confirm hook trust inside Codex before Codex executes the hook.
-- **OpenCode**: run `learning-scientist install --host opencode --workspace /abs/path/to/project --principal owner --apply` (no `--host-version` needed); it writes `<workspace>/.opencode/plugins/learning-scientist.js` and the external hook config.
+- **OpenCode**: run `learning-scientist install --host opencode --workspace /abs/path/to/project --principal owner --host-version 2.6.7 --apply` (check `opencode --version` first; passing `--host-version` is recommended so the plugin matches your OpenCode major version and `learning-scientist doctor` can verify it). Plugin shape is determined in this order: (1) CLI `--host-version`, then (2) `opencodeVersion` in the existing hook config, then (3) neither declared—when neither is declared, an existing managed 1.x plugin is kept as 1.x (`opencode_host_version_undeclared`), and otherwise 2.x is generated (major `< 2` such as `1.19.5` writes 1.x; major `>= 2` writes 2.x). It writes `<workspace>/.opencode/plugins/learning-scientist.js` and the external hook config.
+  - **Important for 0.9.0 users on OpenCode 2.x who installed without `--host-version`**: in v0.9.0 OpenCode hooks did not work on OpenCode 2.x because only the 1.x plugin was generated. If your 0.9.0 install omitted `--host-version`, re-running `install` without `--host-version` keeps the existing 1.x plugin; you **must** pass `--host-version` (for example `--host-version 2.6.7`) when reinstalling (`learning-scientist doctor` only reports `opencode_plugin_api_mismatch` when a declared `opencodeVersion` disagrees with the plugin shape, and reports `opencode_host_version_undeclared` when undeclared).
 - **Hook `tagTable` & upgrades**: new hook installs write `tagTable: true` into the per-workspace hook config; existing hook configs are not upgraded automatically—re-run `learning-scientist install ... --apply` (or set `"tagTable": true` in the hook config) to enable hook tag tables and pressure hints.
 - **MCP registration**: `install` prints `mcpServerCommand` (`[bin, "mcp", "--config", mcpConfigPath]`) and writes `~/.learning-scientist/config/mcp.json`, but does not edit your host's MCP server list automatically. Register the printed command manually in your host (see `templates/mcp/` for examples). Unless your host starts the MCP server inside the project directory, append `"--workspace", "/abs/path/to/project"` to the end of the arguments. If you set `LEARNING_SCIENTIST_HOME`, configure the same value in the MCP server's environment variables.
 
@@ -307,7 +309,9 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `workspaces/`: external SQLite notebooks and sidecars (`~/.learning-scientist/workspaces/`)
   - `ui-settings.json`: optional UI preferences and recall settings (`language`, `theme`, `homePage`, `openLastProject`, `lastProject`, `noteLanguages`, `recallBudgetBytes`, `tagTable`, `projects`)
 
-## Known Limitations (v0.9.0)
+## Known Limitations (v0.9.1)
+
+- **OpenCode 2.x session resume after reload or restart**: after a plugin reload or OpenCode restart, resuming an older OpenCode 2.x session does not automatically re-inject notes that were delivered before the reload or restart.
 
 - **Linux hooks not yet verified with real tools**: Linux hook integration is covered by automated tests, not yet verified against real Claude Code, Codex, or AGY installations on Linux.
 - **`update` requires the npm package to be published**: `learning-scientist update` depends on `learning-scientist` being published on npm.

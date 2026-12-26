@@ -23,9 +23,10 @@ import {
 } from "../host/codex/trusted-paths.ts";
 import { assessCodexVersion } from "../host/codex/version-matrix.ts";
 import { loadOpencodeHookConfig } from "../host/opencode/hook-entry.ts";
+import { resolveOpencodePluginApiVersion } from "../host/opencode/plugin-template.ts";
 import { withLearningStorage } from "../session/storage-locator.ts";
 import { inspectWorkspaceNotebook } from "../session/workspace-store.ts";
-import { findRegisteredHostCommand, findRegisteredOpencodeBinary } from "./host-config.ts";
+import { findRegisteredHostCommand, inspectRegisteredOpencodePlugin } from "./host-config.ts";
 import { knownOwnedHookCommands, type CliCommandOutput } from "./install.ts";
 import {
   buildHookMarker,
@@ -70,6 +71,10 @@ export interface DoctorEntry {
   readonly registered: boolean;
   readonly binary: DoctorBinaryStatus;
   readonly authorization: DoctorAuthorizationStatus;
+  readonly pluginApi?: "1.x" | "2.x" | "unknown";
+  readonly notes?: readonly string[];
+  readonly issue?: string;
+  readonly hint?: string;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -301,16 +306,25 @@ function inspectDoctorTarget(input: {
 
   let registered = false;
   let binary: DoctorBinaryStatus = "unknown";
+  let pluginApi: "1.x" | "2.x" | "unknown" | undefined;
+  let notes: string[] | undefined;
+  let issue: string | undefined;
+  let hint: string | undefined;
   const hostConfigPath = resolveHostConfigPath(host, env, userHome, workspace);
   if (host === "opencode") {
     let opencodeBin: string | null = null;
+    let pluginApiVersion: 1 | 2 | null = null;
     if (hostConfigPath !== null && isOpencodePluginDirSafe(hostConfigPath)) {
       try {
         const st = lstatSync(hostConfigPath);
         if (!st.isSymbolicLink() && st.isFile()) {
           const rawHostText = readFileSync(hostConfigPath, "utf8");
-          opencodeBin = findRegisteredOpencodeBinary(rawHostText, hookConfigPath);
-          registered = opencodeBin !== null;
+          const inspected = inspectRegisteredOpencodePlugin(rawHostText, hookConfigPath);
+          if (inspected !== null) {
+            opencodeBin = inspected.binPath;
+            pluginApiVersion = inspected.apiVersion;
+            registered = true;
+          }
         }
       } catch {
         registered = false;
@@ -318,6 +332,26 @@ function inspectDoctorTarget(input: {
       }
     }
     binary = checkBinaryPathStatus(opencodeBin);
+    if (registered) {
+      const actualLabel: "1.x" | "2.x" | "unknown" =
+        pluginApiVersion === 1 ? "1.x" : pluginApiVersion === 2 ? "2.x" : "unknown";
+      pluginApi = actualLabel;
+      const wsArg =
+        workspace !== null ? (shellQuotePath(workspace) ?? workspace) : "<workspace>";
+      const principalArg =
+        principal !== null ? (shellQuotePath(principal) ?? principal) : "<principal>";
+      if (hostVersion !== null) {
+        const expectedApiVersion = resolveOpencodePluginApiVersion(hostVersion);
+        if (pluginApiVersion !== expectedApiVersion) {
+          issue = "opencode_plugin_api_mismatch";
+          const versionArg = shellQuotePath(hostVersion) ?? hostVersion;
+          hint = `opencode_plugin_api_mismatch: installed plugin is ${actualLabel} but config expects ${expectedApiVersion}.x; reinstall with: learning-scientist install --host opencode --workspace ${wsArg} --principal ${principalArg} --host-version ${versionArg} --apply`;
+        }
+      } else {
+        notes = ["opencode_host_version_undeclared"];
+        hint = `opencode_host_version_undeclared: installed plugin is ${actualLabel} and hook config has no declared opencodeVersion; check \`opencode --version\` first, then reinstall with --host-version: learning-scientist install --host opencode --workspace ${wsArg} --principal ${principalArg} --host-version <opencode-version> --apply`;
+      }
+    }
   } else {
     let matchedCommand: string | null = null;
     const quotedCfg = shellQuotePath(hookConfigPath);
@@ -360,6 +394,10 @@ function inspectDoctorTarget(input: {
     registered,
     binary,
     authorization,
+    ...(pluginApi !== undefined ? { pluginApi } : {}),
+    ...(notes !== undefined ? { notes } : {}),
+    ...(issue !== undefined ? { issue } : {}),
+    ...(hint !== undefined ? { hint } : {}),
   };
 }
 
@@ -369,7 +407,8 @@ function isDoctorEntryHealthy(entry: DoctorEntry): boolean {
     entry.versionSupported &&
     entry.registered &&
     entry.binary === "ok" &&
-    (entry.authorization === "ok" || entry.authorization === "blank")
+    (entry.authorization === "ok" || entry.authorization === "blank") &&
+    entry.issue === undefined
   );
 }
 

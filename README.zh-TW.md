@@ -28,7 +28,7 @@
 
 - **僅在本機執行**：所有儲存、檢索、校驗與注入皆在本機完成，不上傳任何內容。
 - **預設不讀取**：未授權的空白工作區不會被鉤子、`doctor` 或 `proposals list` 自動讀取或開通。
-- **AGY 例外**：為某個工作區安裝 AGY 鉤子後，即使該工作區是空白的或已撤銷授權，鉤子在同一對話的第二輪起每輪都會從 AGY 資料目錄讀取目前對話的紀錄；未授權期間讀到的內容不會儲存、不會注入，之後授權了也不會補收（詳見[已知限制](#已知限制v060)）。
+- **AGY 例外**：為某個工作區安裝 AGY 鉤子後，即使該工作區是空白的或已撤銷授權，鉤子在同一對話的第二輪起每輪都會從 AGY 資料目錄讀取目前對話的紀錄；未授權期間讀到的內容不會儲存、不會注入，之後授權了也不會補收（詳見[已知限制](#已知限制v091)）。
 - **須由使用者主動授權資料夾**：必須由使用者透過確認後的首條 `learning-scientist remember` 明確授權工作區，才會寫入或注入記憶。
 - **零遙測、無背景聯網**：不發起背景網路連線、無自動更新檢查，也不觸發外部模型呼叫。`learning-scientist update` 是唯一聯網的命令（僅在你手動執行並確認後連線 npm 官方源）。
 
@@ -64,6 +64,7 @@ learning-scientist update         # 日後升級
 - `learning-scientist self-install`（須在自己的互動式終端執行）從 npm 安裝時會原子寫入 `cli.mjs` 與固定位置啟動腳本：macOS/Linux 為 `~/.learning-scientist/bin/learning-scientist`，Windows 為 `%USERPROFILE%\.learning-scientist\bin\learning-scientist.cmd`（與同目錄 `cli.mjs`）；單檔二進位仍直接原子複製到固定位置（Windows 為 `%USERPROFILE%\.learning-scientist\bin\learning-scientist.exe`）。
 - **接入步驟**：完成 `self-install` 後，依下方「方式一（僅 MCP 模式）」或「方式二（宿主鉤子，僅 macOS/Linux；Windows 僅支援 MCP）」執行 `learning-scientist install`：macOS/Linux 可指定 `--bin ~/.learning-scientist/bin/learning-scientist`，Windows 執行 `learning-scientist install --host mcp` 時若 `%USERPROFILE%\.learning-scientist\bin\cli.mjs` 存在會自動使用它（否則仍用 `learning-scientist.exe`）；MCP 服務登記與規則文本（`templates/mcp/` 與 `templates/mcp/rules.md`）沿用 0.4.1 的手動方式設定。
 - `learning-scientist update` 經確認後執行 `npm install -g learning-scientist@latest`，再由新版本執行 `self-install` 原子替換已安裝的啟動腳本與 `cli.mjs`；macOS/Linux 上升級前後所有鉤子、外掛與 MCP 設定逐位元組不變，無需重裝或重新信任（從 0.7.x / 0.8.x 升級亦同）。
+- **OpenCode 2.x 升級例外（0.9.0 未帶 `--host-version` 安裝的使用者）**：0.9.0 僅產生 OpenCode 1.x 外掛，鉤子在 OpenCode 2.x 上不會載入也不觸發。若你在 0.9.0 未帶 `--host-version` 安裝且現用 OpenCode 2.x，升級到 0.9.1 後重裝時**必須**明確帶上 `--host-version`（例如 `learning-scientist install --host opencode --workspace <W> --principal <P> --host-version 2.6.7 --apply`）；不帶 `--host-version` 重裝會維持既有受管的 1.x 外掛（`opencode_host_version_undeclared`）。
 - **Windows 舊版 npm 升級說明**：Windows 上若先前透過舊版 npm 安裝且 MCP 用戶端設定指向 `learning-scientist.exe`，升級後該 `.exe` 會停留在 0.8.x 且不再更新；請執行 `learning-scientist self-install`，再依 `learning-scientist install --host mcp --workspace <W> --principal <P>` 的輸出重新填寫用戶端設定。Windows 仍僅支援 MCP，不支援鉤子。
 - **Linux 說明**：請將 Node（`>= 22.18`）、npm 與所用程式設計工具安裝於同一個 Linux 環境，並將專案與筆記本放在 Linux 原生檔案系統，不要放在共用資料夾或 `/mnt/c`（SQLite WAL 在跨系統掛載上不可靠）。Linux 鉤子目前僅有自動化測試，尚未用真實工具驗證。
 
@@ -79,7 +80,7 @@ learning-scientist update         # 日後升級
 
 ### 方式一：僅 MCP 模式安裝（macOS、Linux、Windows）
 
-使用 `learning-scientist install --host mcp` 僅登記 `mcp.json` 並輸出可直接貼上的用戶端設定（`mcpServers`、`vscode`、`opencode`、`grok`），不讀寫任何宿主鉤子設定：
+使用 `learning-scientist install --host mcp` 僅登記 `mcp.json` 並輸出可直接貼上的用戶端設定（`mcpServers`、`vscode`、`opencode`、`opencodeV2`、`grok`），不讀寫任何宿主鉤子設定：
 
 1. 先空跑預覽（零寫入），確認後加上 `--apply` 寫入：
 
@@ -95,7 +96,7 @@ learning-scientist install --host mcp --workspace /abs/path/to/project --princip
 .\learning-scientist.exe install --host mcp --workspace C:\path\to\project --principal owner --bin C:\path\to\learning-scientist.exe --apply
 ```
 
-2. 將輸出的 `clientConfigs` 中對應片段（`mcpServers`、`vscode`、`opencode` 或貼進 `~/.grok/config.toml` 的 `grok.toml`）貼到用戶端設定中，並依 `templates/mcp/rules.md` 設定召回提示；使用 **Grok Build** 時，建議在專案規則裡寫一句「開始任務前先用記憶工具查一下」。
+2. 將輸出的 `clientConfigs` 中對應片段（`mcpServers`、`vscode`、`opencode`、`opencodeV2` 或貼進 `~/.grok/config.toml` 的 `grok.toml`）貼到用戶端設定中，並依 `templates/mcp/rules.md` 設定召回提示；使用 **Grok Build** 時，建議在專案規則裡寫一句「開始任務前先用記憶工具查一下」。
 3. 在自己的互動式終端執行 `remember --apply` 並輸入 `yes` 確認，完成工作區授權與首條規則寫入：
 
 ```powershell
@@ -130,7 +131,8 @@ learning-scientist install \
 ```
 
 - **Codex**：執行 `learning-scientist install --host codex ... --apply` 後，仍須於 Codex 內手動確認鉤子信任，鉤子才會啟用。
-- **OpenCode**：執行 `learning-scientist install --host opencode --workspace /abs/path/to/project --principal owner --apply`（無需 `--host-version`），會在工作區寫入 `<workspace>/.opencode/plugins/learning-scientist.js` 並在工作區外寫入鉤子設定。
+- **OpenCode**：建議先以 `opencode --version` 確認版本，再明確帶 `--host-version` 安裝，例如 `learning-scientist install --host opencode --workspace /abs/path/to/project --principal owner --host-version 2.6.7 --apply`，會在工作區寫入 `<workspace>/.opencode/plugins/learning-scientist.js` 並在工作區外寫入鉤子設定。外掛形態的版本決定順序為：（1）命令列 `--host-version` →（2）既有鉤子設定裡的 `opencodeVersion` →（3）都沒有；都沒有時，若工作區已有受管的 1.x 外掛則維持 1.x（`notes` 含 `opencode_host_version_undeclared`），否則產生 2.x（主版本 `< 2` 如 `1.19.5` 產生 1.x 外掛，主版本 `>= 2` 產生 2.x 外掛）。
+  - **0.9.0 未帶版本安裝、現用 OpenCode 2.x 的使用者必讀**：0.9.0 僅產生 1.x 外掛，在 OpenCode 2.x 上鉤子無法運作。若先前未帶 `--host-version` 安裝，升級後直接不帶版本重裝會維持 1.x 外掛不變，因此重裝時**必須**帶上 `--host-version`（例如 `--host-version 2.6.7`）。`learning-scientist doctor` 僅在鉤子設定宣告了 `opencodeVersion` 且與外掛形態不一致時才回報 `opencode_plugin_api_mismatch`；未宣告版本時維持健康並提示 `opencode_host_version_undeclared`。
 - **鉤子 `tagTable` 開關與升級**：新安裝會向各宿主鉤子設定寫入 `tagTable: true`；已安裝的舊設定不會自動升級，須重新執行 `learning-scientist install ... --apply`（或在鉤子設定中手動加入 `"tagTable": true`）才會啟用鉤子標籤表與積壓提示。
 - **MCP 登記**：`install` 會寫入 `~/.learning-scientist/config/mcp.json` 並列印 `mcpServerCommand`，但不會自動修改宿主的 MCP 清單；請依列印出的命令手動登記（可參考 `templates/mcp/` 範本）。除非宿主會在專案目錄中啟動 MCP 服務，否則請在參數尾端追加 `"--workspace", "/abs/path/to/project"`。若你設定了 `LEARNING_SCIENTIST_HOME`，請在 MCP 服務的環境變數中設定相同的值。
 
@@ -309,7 +311,9 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `workspaces/`：外置 SQLite 筆記本與附屬狀態檔案（`~/.learning-scientist/workspaces/`）
   - `ui-settings.json`：選用的本機頁面介面與召回設定（`language`、`theme`、`homePage`、`openLastProject`、`lastProject`、`noteLanguages`、`recallBudgetBytes`、`tagTable`、`projects`）
 
-## 已知限制（v0.9.0）
+## 已知限制（v0.9.1）
+
+- **OpenCode 2.x 重載或重啟後續接舊對話**：外掛重載或宿主重啟後續接舊的 OpenCode 2.x 對話時，此前投遞的筆記不會重新出現。
 
 - **Linux 鉤子尚未用真實工具驗證**：Linux 上的宿主鉤子目前僅有自動化測試，尚未於真實 Linux 環境用真實 Claude Code、Codex 或 AGY 驗證。
 - **`update` 依賴 npm 套件已發布**：`learning-scientist update` 依賴 npm 上已發布主套件 `learning-scientist`。
