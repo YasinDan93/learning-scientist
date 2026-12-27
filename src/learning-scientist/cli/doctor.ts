@@ -23,7 +23,10 @@ import {
 } from "../host/codex/trusted-paths.ts";
 import { assessCodexVersion } from "../host/codex/version-matrix.ts";
 import { loadOpencodeHookConfig } from "../host/opencode/hook-entry.ts";
-import { resolveOpencodePluginApiVersion } from "../host/opencode/plugin-template.ts";
+import {
+  parseOpencodeMajorVersion,
+  resolveOpencodePluginApiVersion,
+} from "../host/opencode/plugin-template.ts";
 import { withLearningStorage } from "../session/storage-locator.ts";
 import { inspectWorkspaceNotebook } from "../session/workspace-store.ts";
 import { findRegisteredHostCommand, inspectRegisteredOpencodePlugin } from "./host-config.ts";
@@ -340,7 +343,8 @@ function inspectDoctorTarget(input: {
         workspace !== null ? (shellQuotePath(workspace) ?? workspace) : "<workspace>";
       const principalArg =
         principal !== null ? (shellQuotePath(principal) ?? principal) : "<principal>";
-      if (hostVersion !== null) {
+      const declaredMajor = parseOpencodeMajorVersion(hostVersion);
+      if (hostVersion !== null && declaredMajor !== null) {
         const expectedApiVersion = resolveOpencodePluginApiVersion(hostVersion);
         if (pluginApiVersion !== expectedApiVersion) {
           issue = "opencode_plugin_api_mismatch";

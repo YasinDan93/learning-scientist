@@ -37,8 +37,10 @@ import {
   isSupportedHost,
   resolveLearningHome,
   resolveUserHome,
+  SUPPORTED_HOSTS,
   type SupportedHost,
 } from "./paths.ts";
+import { runSetupCommand } from "./setup.ts";
 import { runRecallCommand } from "./recall.ts";
 import {
   runReviewConfirmCommand,
@@ -60,12 +62,13 @@ import {
 } from "./trim.ts";
 import { runUiCliForeground } from "../ui/server.ts";
 
-export const LEARNING_SCIENTIST_VERSION = "0.9.1";
+export const LEARNING_SCIENTIST_VERSION = "0.10.0";
 
 export interface LearningScientistCliInput {
   readonly argv: readonly string[];
   readonly stdinText?: string;
   readonly env: Readonly<Record<string, string | undefined>>;
+  readonly cwd?: string;
   readonly forbiddenRoots?: readonly string[];
   readonly now?: () => number;
   readonly confirm?: ConfirmFn;
@@ -85,6 +88,7 @@ const USAGE_TEXT = [
   "  update",
   "  self-install",
   "  hook <claude-code|codex|agy|opencode> [hook-args...]",
+  "  setup [--workspace <W>] [--principal <P>] [--host <H1,H2|all>] [--bin <B>] [--apply]",
   "  install --host <H> --workspace <W> --principal <P> [--host-version <V>] [--agy-data-dir <D>] [--bin <B>] [--apply]",
   "  install --host mcp --workspace <W> --principal <P> [--bin <B>] [--apply]",
   "  uninstall --host <H> --workspace <W> [--apply]",
@@ -260,6 +264,59 @@ export function runLearningScientistCli(
       return usageError();
     }
     return dispatchHook(rest[0], rest.slice(1), input);
+  }
+
+  if (cmd === "setup") {
+    const parsed = parseFlags(
+      rest,
+      new Set(["--workspace", "--principal", "--host", "--bin"]),
+      new Set(["--apply"]),
+    );
+    if (parsed === null) {
+      return usageError();
+    }
+    const workspace = parsed.values.get("--workspace") ?? input.cwd;
+    if (workspace === undefined) {
+      return usageError();
+    }
+    const rawHost = parsed.values.get("--host");
+    let hosts: readonly SupportedHost[] = SUPPORTED_HOSTS;
+    let explicitHosts = false;
+    if (rawHost !== undefined && rawHost !== "all") {
+      if (rawHost.length === 0) {
+        return usageError();
+      }
+      const parts = rawHost.split(",");
+      const picked: SupportedHost[] = [];
+      const seen = new Set<SupportedHost>();
+      for (let i = 0; i < parts.length; i += 1) {
+        const part = parts[i]!;
+        if (!isSupportedHost(part)) {
+          return usageError();
+        }
+        if (!seen.has(part)) {
+          seen.add(part);
+          picked.push(part);
+        }
+      }
+      if (picked.length === 0) {
+        return usageError();
+      }
+      hosts = picked;
+      explicitHosts = true;
+    }
+    return runSetupCommand({
+      workspace,
+      ...(parsed.values.has("--principal") ? { principal: parsed.values.get("--principal") } : {}),
+      hosts,
+      explicitHosts,
+      ...(parsed.values.has("--bin") ? { bin: parsed.values.get("--bin") } : {}),
+      apply: parsed.bools.has("--apply"),
+      env: input.env,
+      ...(input.forbiddenRoots !== undefined ? { forbiddenRoots: input.forbiddenRoots } : {}),
+      ...(input.now !== undefined ? { now: input.now } : {}),
+      ...(input.platform !== undefined ? { platform: input.platform } : {}),
+    });
   }
 
   if (cmd === "install") {
@@ -951,6 +1008,7 @@ export function runMainProcess(): void {
   const res = runLearningScientistCli({
     argv,
     env: process.env,
+    cwd: process.cwd(),
     ...(interactiveConfirm !== undefined ? { confirm: interactiveConfirm } : {}),
   });
   if (res.stdout.length > 0) {

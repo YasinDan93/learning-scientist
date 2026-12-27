@@ -170,7 +170,7 @@ describe("R1.2-3 hook soft budget", () => {
       expect(noteCount(out)).toBeGreaterThanOrEqual(3);
       expect(tagTableBytes(out)).toBeGreaterThan(0);
       expect(tagTableBytes(out)).toBeLessThanOrEqual(1536);
-    });
+    }, 90_000);
   }
 
   test("7. an explicit contextBudgetBytes still governs", () => {

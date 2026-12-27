@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.10.0 - 2026-12-26
+
+### Added
+
+- **One-command setup (`learning-scientist setup [--workspace W] [--principal P] [--host h1,h2|all] [--bin B] [--apply]`)**:
+  - Detects installed host binaries (`claude`, `codex`, `agy`, `opencode`) in absolute `PATH` directories (ignoring relative entries, workspace-local files, and forbidden roots) plus macOS `.app` bundles (`ChatGPT.app` for Codex CLI and `OpenCode.app` for OpenCode, honoring `LEARNING_SCIENTIST_APP_DIR`).
+  - Probes `<bin> --version` directly without a shell (5-second timeout), extracts the first version number (stripping `v` and preserving prerelease suffixes), and passes it to `install --host <H> --host-version`.
+  - Resolves `principal` from `--principal`, or reuses a unique existing workspace `principal` across `mcp.json` and hook configs (defaulting to `owner`, or failing with `principal_conflict` and zero writes when multiple distinct principals exist).
+  - Dry-run preview by default (zero writes): previews `install --host mcp` first (failing overall on MCP preview error) and every detected host (recording per-host failures in `skipped`), then `--apply` runs `mcp` followed by each planned host sequentially (stopping on first failure and listing completed and incomplete steps). On Windows, configures MCP only and marks hook hosts as `hooks_unsupported_on_windows`.
+  - Outputs structured JSON (`detected`, `skipped`, `steps`, `clientConfigs`, `nextSteps`) without writing notes, granting workspace authorization, or editing any MCP client config.
+
+### Fixed
+
+- **OpenCode 2.x prompt deduplication across >1024 messages**: message IDs that still retain delivered text or are still waiting for their hook response are no longer evicted from the per-session deduplication set by the `1024` entry cap.
+- **Unparseable OpenCode version strings**: CLI `--host-version` values whose major version cannot be parsed are rejected with `host_version_unsupported` (zero writes), while unparseable stored `opencodeVersion` values in existing hook configs are treated as undeclared by both `install` (preserving the existing plugin shape) and `doctor` (reporting `opencode_host_version_undeclared` instead of `opencode_plugin_api_mismatch`).
+
 ## 0.9.1 - 2026-12-26
 
 ### Fixed

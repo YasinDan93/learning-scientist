@@ -28,7 +28,7 @@ It stores verified project rules, decisions, execution receipts, and worked-erro
 
 - **Local only**: runs completely on your machine and uploads nothing.
 - **No reading by default**: blank workspaces are never provisioned or read automatically by hooks, `doctor`, or `proposals list`.
-- **AGY exception**: once you install the AGY hook for a workspace, on every turn after the first in a conversation the hook reads that conversation's transcript from the AGY data directory even if the workspace is blank or revoked; anything read while unauthorized is never saved, never injected, and never imported retroactively if you authorize later (see [Known Limitations](#known-limitations-v091)).
+- **AGY exception**: once you install the AGY hook for a workspace, on every turn after the first in a conversation the hook reads that conversation's transcript from the AGY data directory even if the workspace is blank or revoked; anything read while unauthorized is never saved, never injected, and never imported retroactively if you authorize later (see [Known Limitations](#known-limitations-v0100)).
 - **Explicit folder authorization**: each workspace requires an explicit owner grant (created on your first confirmed `learning-scientist remember`) before memory is written or injected.
 - **Zero telemetry**: no background network calls, no automatic update checks, and no external model calls. `learning-scientist update` is the only command that accesses the network (the npm registry, only when you run and confirm it manually).
 
@@ -51,6 +51,17 @@ learning-scientist --version
 ```
 
 ## Installation
+
+### Quick Start (`setup`)
+
+```sh
+npm install -g learning-scientist
+learning-scientist self-install   # install to ~/.learning-scientist/bin/learning-scientist
+learning-scientist setup          # detect installed tools, probe --version, and preview changes (setup writes zero files)
+learning-scientist setup --apply  # write MCP and detected host hook configurations
+```
+
+`learning-scientist setup` detects installed coding tools (`claude`, `codex`, `agy`, `opencode` on `PATH` and macOS `.app` bundles) and runs each client's `--version` during preview to read its version (with workspace and forbidden-root directories/interpreters filtered out), reuses any existing workspace principal (defaulting to `owner`, or failing cleanly on conflict), previews `install --host mcp` and every detected host, and only writes files when `--apply` is passed ("zero writes" means `setup` itself writes nothing to disk; on Windows it configures MCP only and skips hooks with `hooks_unsupported_on_windows`). It prints ready-to-paste `clientConfigs` (including `opencodeV2`) and `nextSteps` (including your first `remember --apply` command and `doctor`).
 
 ### Quick Install (npm + `self-install` + `update`)
 
@@ -309,7 +320,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `workspaces/`: external SQLite notebooks and sidecars (`~/.learning-scientist/workspaces/`)
   - `ui-settings.json`: optional UI preferences and recall settings (`language`, `theme`, `homePage`, `openLastProject`, `lastProject`, `noteLanguages`, `recallBudgetBytes`, `tagTable`, `projects`)
 
-## Known Limitations (v0.9.1)
+## Known Limitations (v0.10.0)
 
 - **OpenCode 2.x session resume after reload or restart**: after a plugin reload or OpenCode restart, resuming an older OpenCode 2.x session does not automatically re-inject notes that were delivered before the reload or restart.
 

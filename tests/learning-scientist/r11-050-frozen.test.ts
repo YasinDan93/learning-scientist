@@ -146,15 +146,8 @@ describe.if(posix)("0.5.0 program placement", () => {
     expect(settings()).toEqual(before);
   });
 
-  test("47. setup is not part of this release", () => {
-    const e = makeEnv(["claude"]);
-    const before = configs(e);
-    expect(cli(e, ["setup", "--workspace", e.ws], { confirm: answers() }).exitCode).not.toBe(0);
-    expect(configs(e)).toEqual(before);
-    expect(cli(e, ["--help"]).stdout).not.toContain("setup");
-    for (const doc of [join(NPM, "learning-scientist", "README.md"), pick("docs/learning-scientist/oss/root/README.md", "README.md"), pick("docs/learning-scientist/oss/root/release-notes/v0.5.0.md", "release-notes/v0.5.0.md")]) {
-      expect(readFileSync(doc, "utf8")).not.toMatch(/learning-scientist setup|`setup`|setup --remove/);
-    }
+  test("47. the 0.5.0 notes do not promise setup", () => {
+    expect(readFileSync(pick("docs/learning-scientist/oss/root/release-notes/v0.5.0.md", "release-notes/v0.5.0.md"), "utf8")).not.toMatch(/learning-scientist setup|`setup`|setup --remove/);
   });
 });
 
@@ -307,7 +300,7 @@ describe("0.5.0 npm packages", () => {
   });
 
   test("16. version", () => {
-    expect(LEARNING_SCIENTIST_VERSION).toBe("0.9.1");
-    expect(SERVER_VERSION).toBe("0.9.1");
+    expect(LEARNING_SCIENTIST_VERSION).toBe("0.10.0");
+    expect(SERVER_VERSION).toBe("0.10.0");
   });
 });

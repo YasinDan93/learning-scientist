@@ -28,7 +28,7 @@
 
 - **仅在本机运行**：所有存储、检索、校验与注入都在本机完成，不上传任何内容。
 - **默认不读取**：未授权的空白工作区不会被钩子、`doctor` 或 `proposals list` 自动读取或开通。
-- **AGY 例外**：为某个工作区安装 AGY 钩子后，即使该工作区是空白的或已撤销授权，钩子在同一会话的第二轮起每轮都会从 AGY 数据目录读取当前会话的记录；未授权期间读到的内容不保存、不注入，以后授权了也不会补收（详见[已知限制](#已知限制v091)）。
+- **AGY 例外**：为某个工作区安装 AGY 钩子后，即使该工作区是空白的或已撤销授权，钩子在同一会话的第二轮起每轮都会从 AGY 数据目录读取当前会话的记录；未授权期间读到的内容不保存、不注入，以后授权了也不会补收（详见[已知限制](#已知限制v0100)）。
 - **需由用户主动授权文件夹**：必须由用户通过确认后的首条 `learning-scientist remember` 显式授权工作区，才会写入或注入记忆。
 - **零遥测、无后台联网**：不发起后台网络请求、无自动更新检查，也不触发外部模型调用。`learning-scientist update` 是唯一联网的命令（仅在你手动运行并确认后访问 npm 官方源）。
 
@@ -51,6 +51,17 @@ learning-scientist --version
 ```
 
 ## 安装
+
+### Quick Start（一键接入 `setup`）
+
+```sh
+npm install -g learning-scientist
+learning-scientist self-install   # 安装到 ~/.learning-scientist/bin/learning-scientist
+learning-scientist setup          # 自动检测已安装工具、运行 --version 并预览配置（setup 自身不落盘）
+learning-scientist setup --apply  # 写入 MCP 与已检测宿主的钩子配置
+```
+
+`learning-scientist setup` 会自动检测已安装的编程工具（`PATH` 及 macOS `.app` 包中的 `claude`、`codex`、`agy`、`opencode`），并在预览阶段运行各客户端的 `--version` 读取其版本号（已过滤工作区、禁止根目录及不可信解释器），沿用当前工作区既有的唯一 `principal`（没有则默认 `owner`，存在多个不同值时以 `principal_conflict` 拒绝），依次对 `mcp` 与各已检测宿主做预览，仅在传入 `--apply` 时写入文件（文档中“零写入”指 `setup` 自身不向磁盘落盘；Windows 仅配置 MCP，钩子宿主记为 `hooks_unsupported_on_windows`），并输出可直接粘贴的 `clientConfigs`（含 `opencodeV2`）与 `nextSteps`（含首条 `remember --apply` 命令与 `doctor`）。
 
 ### 快速安装（npm + `self-install` + `update`）
 
@@ -311,7 +322,7 @@ learning-scientist uninstall --host claude-code --workspace /abs/path/to/project
   - `workspaces/`：外置 SQLite 笔记本与附属状态文件（`~/.learning-scientist/workspaces/`）
   - `ui-settings.json`：可选的本地页面界面与召回设置（`language`、`theme`、`homePage`、`openLastProject`、`lastProject`、`noteLanguages`、`recallBudgetBytes`、`tagTable`、`projects`）
 
-## 已知限制（v0.9.1）
+## 已知限制（v0.10.0）
 
 - **OpenCode 2.x 重载或重启后续接旧会话**：插件重载或宿主重启后续接旧的 OpenCode 2.x 会话时，此前投递的笔记不会重新出现。
 

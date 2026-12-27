@@ -187,9 +187,9 @@ describe.if(posix)("0.9.1 doctor, MCP, version", () => {
     expect(v2.type).toBe("local");
     expect(v2.command).toEqual(opencode.mcp["learning-scientist"].command);
   }, 30000);
-  test("10 version is 0.9.1", () => {
+  test("10 version is current", () => {
     const w = world({ notes: false });
-    expect(w.cli(["--version"]).stdout).toContain("0.9.1");
+    expect(w.cli(["--version"]).stdout).toContain("0.10.0");
   });
 });
 

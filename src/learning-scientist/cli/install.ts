@@ -38,6 +38,7 @@ import { loadOpencodeHookConfig } from "../host/opencode/hook-entry.ts";
 import {
   detectOpencodePluginApiVersion,
   hasOpencodePluginOwnershipMarker,
+  parseOpencodeMajorVersion,
   renderOpencodePlugin,
   type OpencodePluginApiVersion,
 } from "../host/opencode/plugin-template.ts";
@@ -177,7 +178,7 @@ function unfaithfulJsonCommandError(
   };
 }
 
-function resolveValidWorkspace(rawWorkspace: string): string | null {
+export function resolveValidWorkspace(rawWorkspace: string): string | null {
   if (!isNonEmptyAbsolutePath(rawWorkspace)) {
     return null;
   }
@@ -197,7 +198,11 @@ function assessHostVersion(host: SupportedHost, version: unknown): boolean {
     if (version === undefined) {
       return true;
     }
-    return typeof version === "string" && version.trim().length > 0 && !hasControlChar(version);
+    return (
+      typeof version === "string" &&
+      !hasControlChar(version) &&
+      parseOpencodeMajorVersion(version) !== null
+    );
   }
   if (host === "claude-code") {
     return assessClaudeCodeVersion(version).status === "supported";
@@ -782,7 +787,17 @@ function hookPlanErrorToOutput(
   return commandError("install", error);
 }
 
-function checkExistingAgyDataDir(rawDir: string): "ok" | "missing" | "invalid" {
+export function isValidPrincipal(principal: unknown): principal is string {
+  return (
+    typeof principal === "string" &&
+    principal.trim().length > 0 &&
+    principal.trim() === principal &&
+    principal.length <= 128 &&
+    !hasControlChar(principal)
+  );
+}
+
+export function checkExistingAgyDataDir(rawDir: string): "ok" | "missing" | "invalid" {
   let trimmed = rawDir;
   while (trimmed.length > 1 && (trimmed.endsWith("/") || trimmed.endsWith(sep))) {
     trimmed = trimmed.slice(0, -1);
@@ -1228,13 +1243,7 @@ export function runInstallMcpCommand(input: InstallMcpCommandInput): CliCommandO
 
   // N-3: principal_invalid
   const principal = input.principal;
-  if (
-    typeof principal !== "string" ||
-    principal.trim().length === 0 ||
-    principal.trim() !== principal ||
-    principal.length > 128 ||
-    hasControlChar(principal)
-  ) {
+  if (!isValidPrincipal(principal)) {
     return commandError("install", "principal_invalid");
   }
 
@@ -1490,9 +1499,13 @@ function resolveOpencodePluginRenderOptions(input: {
   readonly apiVersion?: OpencodePluginApiVersion;
   readonly undeclaredKeepingV1: boolean;
 } {
-  const effectiveVersion =
+  const rawVersion =
     typeof input.hookConfig.opencodeVersion === "string"
       ? input.hookConfig.opencodeVersion
+      : undefined;
+  const effectiveVersion =
+    rawVersion !== undefined && parseOpencodeMajorVersion(rawVersion) !== null
+      ? rawVersion
       : undefined;
   if (effectiveVersion !== undefined) {
     return { effectiveVersion, undeclaredKeepingV1: false };
@@ -1533,13 +1546,7 @@ export function runInstallCommand(input: InstallCommandInput): CliCommandOutput 
 
   // I-2.2: principal_invalid
   const principal = input.principal;
-  if (
-    typeof principal !== "string" ||
-    principal.trim().length === 0 ||
-    principal.trim() !== principal ||
-    principal.length > 128 ||
-    hasControlChar(principal)
-  ) {
+  if (!isValidPrincipal(principal)) {
     return commandError("install", "principal_invalid");
   }
 
