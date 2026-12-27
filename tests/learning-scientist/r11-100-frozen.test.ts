@@ -37,8 +37,16 @@ function world(versions: Record<string, string> = VERSIONS) {
 const hostsOf = (list: any[]) => list.map((x) => x.host).sort();
 
 // The shipped program runs on Node, whose path functions differ from Bun's.
+// Same entry and test-only forbiddenRoots as w.raw (the fixture may live in /tmp).
 const nodeSetup = (w: any) => {
-  const r = Bun.spawnSync([Bun.which("node")!, join(import.meta.dir, "../../src/learning-scientist/cli/main.ts"), "setup", "--workspace", w.ws, "--bin", w.bin, "--host", "opencode"], { env: w.env as Record<string, string>, cwd: w.base });
+  const main = join(import.meta.dir, "../../src/learning-scientist/cli/main.ts");
+  const script = join(w.base, "node-setup.mjs");
+  writeFileSync(script, `const { runLearningScientistCli } = await import(${JSON.stringify(main)});
+const r = runLearningScientistCli({ argv: ${JSON.stringify(["setup", "--workspace", w.ws, "--bin", w.bin, "--host", "opencode"])}, env: process.env, forbiddenRoots: ${JSON.stringify([join(w.base, "forbidden")])} });
+process.stdout.write(r.stdout);
+process.exitCode = r.exitCode;
+`);
+  const r = Bun.spawnSync([Bun.which("node")!, script], { env: w.env as Record<string, string>, cwd: w.base });
   return { exitCode: r.exitCode, out: JSON.parse(r.stdout.toString()) };
 };
 
